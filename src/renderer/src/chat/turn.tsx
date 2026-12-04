@@ -49,7 +49,7 @@ function TurnPart({ part }: { part: Part }) {
   return <WorkGroup entries={part.entries} />
 }
 
-function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, label = "Copiar resposta" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false)
 
   async function copy() {
@@ -59,7 +59,7 @@ function CopyButton({ text }: { text: string }) {
   }
 
   return (
-    <button type="button" className="grid size-5 place-items-center rounded-sm text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" aria-label={copied ? "Copiado" : "Copiar resposta"} onClick={() => void copy()}>
+    <button type="button" className="grid size-5 place-items-center rounded-sm text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" aria-label={copied ? "Copiado" : label} onClick={() => void copy()}>
       {copied ? <CheckIcon className="size-3.5" aria-hidden="true" /> : <ClipboardDocumentIcon className="size-3.5" aria-hidden="true" />}
     </button>
   )
@@ -86,11 +86,13 @@ export function SettledTurn({ message, startedAt }: { message: ConversationMessa
       )}
       {open && folded.map((part, index) => <TurnPart key={index} part={part} />)}
       {final && <ChatContent content={final.text} />}
-      <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
-        {message.text && <CopyButton text={message.text} />}
-        <span>{providerNames[message.provider]}</span>
-        <span aria-hidden="true">·</span>
-        <time dateTime={message.createdAt}>{time}</time>
+      <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground">
+        {message.text.trim() && <CopyButton text={(final?.text ?? message.text).trim()} />}
+        <span className="flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
+          <span>{providerNames[message.provider]}</span>
+          <span aria-hidden="true">·</span>
+          <time dateTime={message.createdAt}>{time}</time>
+        </span>
       </div>
     </div>
   )

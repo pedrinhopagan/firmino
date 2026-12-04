@@ -4,7 +4,7 @@ import { z } from "zod"
 import { providerEffort, type ProviderStatus } from "@src/shared/conversation"
 import { parse } from "@src/shared/parse"
 import { firminoMcpTokenVariable, firminoToolTimeoutMs } from "../firmino-mcp"
-import { clipDetail, errorMessage, imagePath, firminoInstructions, markLegacy, firminoWorkingDirectory, type ProviderLaunch, type ProviderLogin, type ProviderSession, type ProviderSessionOptions, type TurnListener, type TurnResult, type WorkUpdate } from "./provider"
+import { clipDetail, errorMessage, imagePath, markLegacy, firminoWorkingDirectory, type ProviderLaunch, type ProviderLogin, type ProviderSession, type ProviderSessionOptions, type TurnImage, type TurnListener, type TurnResult, type WorkUpdate } from "./provider"
 
 const statusTimeoutMs = 10_000
 const loginUrlTimeoutMs = 20_000
@@ -93,8 +93,17 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private readonly queued: SDKUserMessage[] = []
   private wake?: () => void
 
-  push(text: string) {
-    this.queued.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null })
+  push(text: string, images: TurnImage[] = []) {
+    const content: SDKUserMessage["message"]["content"] = images.length === 0
+      ? text
+      : [
+          ...images.map((image) => ({
+            type: "image" as const,
+            source: { type: "base64" as const, media_type: image.mimeType, data: image.data },
+          })),
+          { type: "text" as const, text },
+        ]
+    this.queued.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null })
     this.wake?.()
   }
 
@@ -154,7 +163,7 @@ export class ClaudeSession implements ProviderSession {
       return { outcome: "interrupted" } satisfies TurnResult
     }
 
-    live.inbox.push(input.text)
+    live.inbox.push(input.text, input.images)
 
     return await active.done.promise
   }
@@ -173,6 +182,7 @@ export class ClaudeSession implements ProviderSession {
   }
 
   private open(model?: string) {
+    const { mcp, instructions } = this.options
     const inbox = new Inbox()
     const live = {
       inbox,
@@ -185,7 +195,7 @@ export class ClaudeSession implements ProviderSession {
           permissionMode: "bypassPermissions",
           allowDangerouslySkipPermissions: true,
           includePartialMessages: true,
-          systemPrompt: { type: "preset", preset: "claude_code", append: firminoInstructions },
+          systemPrompt: mcp ? { type: "preset", preset: "claude_code", append: instructions } : instructions,
           settingSources: [],
           strictMcpConfig: true,
           skills: [],
@@ -195,8 +205,8 @@ export class ClaudeSession implements ProviderSession {
           // Bypass mode still asks before AskUserQuestion, so its questions reach the user.
           canUseTool: (name, input, { toolUseID }) => this.permit(name, input, toolUseID),
           // Claude expands the variable itself, so the token stays out of the --mcp-config argument other users can read.
-          env: { ...process.env, ...this.options.launch.env, [firminoMcpTokenVariable]: this.options.mcp.token, MCP_TOOL_TIMEOUT: String(firminoToolTimeoutMs) },
-          mcpServers: { firmino: { type: "http", url: this.options.mcp.url, headers: { authorization: `Bearer \${${firminoMcpTokenVariable}}` } } },
+          env: { ...process.env, ...this.options.launch.env, ...(mcp ? { [firminoMcpTokenVariable]: mcp.token, MCP_TOOL_TIMEOUT: String(firminoToolTimeoutMs) } : {}) },
+          ...(mcp ? { mcpServers: { firmino: { type: "http", url: mcp.url, headers: { authorization: `Bearer \${${firminoMcpTokenVariable}}` } } } } : { tools: [], persistSession: false }),
           ...(model ? { model } : {}),
           ...(this.sessionId ? { resume: this.sessionId } : {}),
         },

@@ -81,16 +81,29 @@ function LinkCode({ code }: { code?: string }) {
   )
 }
 
-const googleLabels: Record<GoogleStatus["state"], string> = {
-  disconnected: "Não conectado",
-  connecting: "Aguardando a permissão no navegador",
-  connected: "Conectado",
+function googleLabel(status: GoogleStatus) {
+  if (status.connecting) {
+    return "Aguardando a permissão no navegador"
+  }
+
+  if (status.accounts.length === 0) {
+    return "Não conectado"
+  }
+
+  if (status.accounts.length === 1) {
+    return "1 conta conectada"
+  }
+
+  return `${status.accounts.length} contas conectadas`
 }
 
+/** Every connected Google account in its own row, the first being the agent's default, and a button to add one more. */
 function GoogleConnection({ client }: { client: EngineClient }) {
   const status = useStore(googleStore, (state) => state.status)
   const connect = useMutation({ mutationFn: () => client.google.connect() })
-  const disconnect = useMutation({ mutationFn: () => client.google.disconnect() })
+  const cancel = useMutation({ mutationFn: () => client.google.cancel() })
+  const disconnect = useMutation({ mutationFn: (account: string) => client.google.disconnect({ account }) })
+  const error = connect.error ?? cancel.error ?? disconnect.error
 
   if (!status) {
     return null
@@ -98,14 +111,19 @@ function GoogleConnection({ client }: { client: EngineClient }) {
 
   return (
     <div className="flex flex-col">
-      <SettingsRow title="Gmail e Google Agenda" description={<span role="status">{googleLabels[status.state]}{status.state === "connected" ? ` · ${status.account}` : ""}</span>}>
-        {status.state === "disconnected"
-          ? <Button variant="secondary" disabled={connect.isPending} onClick={() => connect.mutate()}>Conectar</Button>
-          : <Button variant="danger" disabled={disconnect.isPending} onClick={() => disconnect.mutate()}>{status.state === "connecting" ? "Cancelar" : "Desconectar"}</Button>}
+      <SettingsRow title="Gmail e Google Agenda" description={<span role="status">{googleLabel(status)}</span>}>
+        {status.connecting
+          ? <Button variant="danger" disabled={cancel.isPending} onClick={() => cancel.mutate()}>Cancelar</Button>
+          : <Button variant="secondary" disabled={connect.isPending} onClick={() => connect.mutate()}>{status.accounts.length === 0 ? "Conectar" : "Adicionar conta"}</Button>}
       </SettingsRow>
-      {status.state === "connecting" && <p className={settingsNoteClassName}>A página de permissão do Google abriu no seu navegador.</p>}
-      {status.state === "disconnected" && status.error && <p className={settingsErrorClassName} role="alert">{status.error}</p>}
-      {(connect.error ?? disconnect.error) && <p className={settingsErrorClassName} role="alert">{(connect.error ?? disconnect.error)?.message}</p>}
+      {status.accounts.map((account, index) => (
+        <SettingsRow key={account} title={account} description={index === 0 ? "Conta padrão" : undefined}>
+          <Button variant="danger" disabled={disconnect.isPending && disconnect.variables === account} onClick={() => disconnect.mutate(account)}>Desconectar</Button>
+        </SettingsRow>
+      ))}
+      {status.connecting && <p className={settingsNoteClassName}>A página de permissão do Google abriu no seu navegador. Escolha a conta que quer conectar.</p>}
+      {!status.connecting && status.error && <p className={settingsErrorClassName} role="alert">{status.error}</p>}
+      {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
     </div>
   )
 }
@@ -124,7 +142,7 @@ function ZenConnection({ client }: { client: EngineClient }) {
   const current = choose.isPending ? choose.variables : chosen.data?.identity
 
   return (
-    <SettingsSection title="Navegador" description="O navegador do Firmino entra nos sites com os cookies da conta do Zen escolhida. Ele lê uma cópia e nunca altera o Zen.">
+    <SettingsSection title="Navegador" description="O navegador do Firmino entra nos sites com uma cópia dos cookies desta conta do Zen.">
       <div className={settingsGroupClassName}>
         {identities.isPending && <p className={settingsNoteClassName}>Lendo o perfil do Zen…</p>}
         {identities.error && <p className={settingsErrorClassName} role="alert">Não foi possível ler o perfil do Zen: {identities.error.message}</p>}

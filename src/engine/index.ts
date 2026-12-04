@@ -6,10 +6,11 @@ import { type EngineTurnNotice, forwardedObservation } from "@src/shared/engine-
 import { parse } from "@src/shared/parse"
 import { Appointments } from "./appointments"
 import { Browser } from "./browser"
-import { Conversation, type QueuedTurnEnd } from "./conversation"
+import { Conversation, type TurnEnd } from "./conversation"
 import { openDatabase } from "./database"
 import { Discord } from "./discord"
 import { createEngineRouter } from "./engine-router"
+import { PromptRefine } from "./prompt-refine"
 import { createEngineServer } from "./engine-server"
 import { Google } from "./google/google"
 import { handleFirminoMcp, firminoMcpPath } from "./firmino-mcp"
@@ -74,12 +75,18 @@ function preview(text: string) {
   return `${line.slice(0, noticePreviewLength - 1)}…`
 }
 
-function turnNotice(end: QueuedTurnEnd): EngineTurnNotice | undefined {
+function turnNotice(end: TurnEnd): EngineTurnNotice | undefined {
   if (end.outcome === "interrupted") {
     return undefined
   }
 
-  const title = end.routine ? `Rotina "${end.routine}"` : `Gatilho "${end.trigger}"`
+  let title = "Firmino"
+
+  if (end.routine) {
+    title = `Rotina "${end.routine}"`
+  } else if (end.trigger) {
+    title = `Gatilho "${end.trigger}"`
+  }
 
   if (end.outcome === "failed") {
     return { type: "turn-notice", title, body: `Erro: ${preview(end.error ?? "o agente falhou.")}` }
@@ -89,7 +96,7 @@ function turnNotice(end: QueuedTurnEnd): EngineTurnNotice | undefined {
 }
 
 const openConsent = (url: string) => process.send?.({ type: "open-consent", url })
-const accounts = new ProviderAccounts(database, observability, environment.FIRMINO_DATA_DIRECTORY, openConsent)
+const accounts = new ProviderAccounts(database, observability, openConsent)
 const memory = new Memory(database)
 const conversation = new Conversation(database, observability, accounts, memory, {
   token: mcpToken,
@@ -97,7 +104,7 @@ const conversation = new Conversation(database, observability, accounts, memory,
   get url() {
     return `http://127.0.0.1:${server.port}${firminoMcpPath}`
   },
-}, environment.FIRMINO_PROVIDER_IDLE_MS, (end) => {
+}, join(environment.FIRMINO_DATA_DIRECTORY, "attachments"), environment.FIRMINO_PROVIDER_IDLE_MS, (end) => {
   const notice = turnNotice(end)
 
   if (notice) {
@@ -105,6 +112,7 @@ const conversation = new Conversation(database, observability, accounts, memory,
   }
 })
 const routines = new Routines(database, conversation, observability)
+const refine = new PromptRefine(database, observability, accounts, conversation)
 const appointments = new Appointments(database, observability, () => process.send?.({ type: "appointment-alert" }))
 // Read when a tool changes a Gatilho, after Google below exists.
 const triggers = new Triggers(database, conversation, observability, () => google.watchMail())
@@ -115,7 +123,7 @@ const google = new Google(database, observability, triggers, openConsent, enviro
 // The router is built before the server listens: built after, it costs about 3 ms more of boot.
 const server = createEngineServer({
   token: environment.FIRMINO_ENGINE_TOKEN,
-  handler: new RPCHandler(createEngineRouter({ startedAt, observability, receiver, database, accounts, conversation, memory, routines, appointments, triggers, browser, whatsapp, google, discord })),
+  handler: new RPCHandler(createEngineRouter({ startedAt, observability, receiver, database, accounts, conversation, refine, memory, routines, appointments, triggers, browser, whatsapp, google, discord })),
   mcp: { token: mcpToken, handle: (request) => handleFirminoMcp(request, (mcp) => {
     memory.registerTools(mcp)
     routines.registerTools(mcp)

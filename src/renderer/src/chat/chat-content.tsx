@@ -1,4 +1,5 @@
 import { isValidElement, memo, type ReactNode, Suspense, use } from "react"
+import { copySelectionAsMarkdown } from "./chat-clipboard"
 import { ChatImage } from "./chat-image"
 import { createMarkdownRenderer } from "./chat-markdown"
 
@@ -41,7 +42,7 @@ const markdown = createMarkdownRenderer({
 
 /** An assistant reply as Markdown. Links open in the system browser: Main turns their new-window request into an external open. */
 export function ChatContent({ content }: { content: string }) {
-  return <div className="min-w-0 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0">{markdown.render(content)}</div>
+  return <div className="min-w-0 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0" onCopy={copySelectionAsMarkdown}>{markdown.render(content)}</div>
 }
 
 function CodeBlock({ children }: { children?: ReactNode }) {

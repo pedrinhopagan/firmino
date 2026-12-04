@@ -5,7 +5,7 @@ import type { Trigger } from "@src/shared/trigger"
 import type { EngineClient } from "../engine-client"
 import { ConfirmDialog } from "../ui/confirm-dialog"
 import { IconButton } from "../ui/icon-button"
-import { SettingsSection, settingsErrorClassName, settingsGroupClassName, settingsNoteClassName } from "../ui/settings-section"
+import { SettingsSection, settingsEmptyClassName, settingsErrorClassName, settingsGroupClassName, settingsNoteClassName } from "../ui/settings-section"
 import { Switch } from "../ui/switch"
 
 /** The agent changes Gatilhos in the conversation, so the page reads them again each time it opens. */
@@ -18,13 +18,16 @@ export function Triggers({ client }: { client: EngineClient }) {
   const { data, error } = useQuery(triggersQuery(client))
 
   return (
-    <SettingsSection title="Seus gatilhos" description="O Firmino age quando chega mensagem de uma conversa ou de um remetente que você escolheu. Para criar ou mudar um gatilho, peça na conversa.">
-      <div className={settingsGroupClassName}>
-        {!data && !error && <p className={settingsNoteClassName}>Carregando os gatilhos…</p>}
-        {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
-        {data?.length === 0 && <p className={settingsNoteClassName}>Nenhum gatilho. Peça na conversa, como “quando o João mandar mensagem, me avise”.</p>}
-        {data?.map((trigger) => <TriggerRow key={trigger.id} client={client} trigger={trigger} />)}
-      </div>
+    <SettingsSection title="Seus gatilhos" description="O Firmino age quando chega mensagem de quem você escolheu. Para criar ou mudar um, peça na conversa.">
+      {data?.length === 0
+        ? <p className={settingsEmptyClassName}>Nenhum gatilho ainda.<br />Peça algo como “quando o João mandar mensagem, me avise”.</p>
+        : (
+            <div className={settingsGroupClassName}>
+              {!data && !error && <p className={settingsNoteClassName}>Carregando os gatilhos…</p>}
+              {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
+              {data?.map((trigger) => <TriggerRow key={trigger.id} client={client} trigger={trigger} />)}
+            </div>
+          )}
     </SettingsSection>
   )
 }

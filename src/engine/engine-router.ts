@@ -1,6 +1,7 @@
 import { implement, ORPCError } from "@orpc/server"
 import { engineContract } from "@src/shared/engine-contract"
 import type { Appointments } from "./appointments"
+import type { PromptRefine } from "./prompt-refine"
 import type { Browser } from "./browser"
 import type { Conversation } from "./conversation"
 import type { FirminoDatabase } from "./database"
@@ -50,7 +51,7 @@ async function* surfacedStream<T>(stream: AsyncIterable<T>) {
   }
 }
 
-export function createEngineRouter({ startedAt, observability, receiver, database, accounts, conversation, memory, routines, appointments, triggers, browser, whatsapp, google, discord }: { startedAt: string; observability: Observability; receiver: ObservationReceiver; database: FirminoDatabase; accounts: ProviderAccounts; conversation: Conversation; memory: Pick<Memory, "clear" | "forget">; routines: Pick<Routines, "save" | "remove">; appointments: Pick<Appointments, "events" | "complete" | "dismiss" | "remove">; triggers: Pick<Triggers, "save" | "remove">; browser: Pick<Browser, "interrupt">; whatsapp: Whatsapp; google: Google; discord: Discord }) {
+export function createEngineRouter({ startedAt, observability, receiver, database, accounts, conversation, refine, memory, routines, appointments, triggers, browser, whatsapp, google, discord }: { startedAt: string; observability: Observability; receiver: ObservationReceiver; database: FirminoDatabase; accounts: ProviderAccounts; conversation: Conversation; refine: PromptRefine; memory: Pick<Memory, "clear" | "forget">; routines: Pick<Routines, "save" | "remove">; appointments: Pick<Appointments, "events" | "complete" | "dismiss" | "remove">; triggers: Pick<Triggers, "save" | "remove">; browser: Pick<Browser, "interrupt">; whatsapp: Whatsapp; google: Google; discord: Discord }) {
   const operations = implement(engineContract).$context<EngineContext>().use(async ({ next, context, path }) => {
     try {
       const operation = path.join(".").toLowerCase()
@@ -72,7 +73,7 @@ export function createEngineRouter({ startedAt, observability, receiver, databas
     },
     conversation: {
       messages: operations.conversation.messages.handler(({ input }) => database.messages.page(input.before)),
-      send: operations.conversation.send.handler(({ input }) => conversation.send(input.text)),
+      send: operations.conversation.send.handler(({ input }) => conversation.send(input)),
       events: operations.conversation.events.handler(({ signal }) => surfacedStream(conversation.events(signal))),
       interrupt: operations.conversation.interrupt.handler(async () => {
         browser.interrupt()
@@ -81,14 +82,13 @@ export function createEngineRouter({ startedAt, observability, receiver, databas
       answer: operations.conversation.answer.handler(({ input }) => conversation.answer(input.id, input.answers)),
       image: operations.conversation.image.handler(({ input }) => localImage(input.path)),
     },
+    skills: {
+      list: operations.skills.list.handler(() => conversation.skills()),
+    },
     providers: {
       status: operations.providers.status.handler(() => accounts.status()),
       active: operations.providers.active.handler(() => conversation.active()),
       choose: operations.providers.choose.handler(({ input }) => conversation.choose(input)),
-      add: operations.providers.add.handler(({ input }) => accounts.add(input)),
-      update: operations.providers.update.handler(({ input }) => accounts.update(input)),
-      remove: operations.providers.remove.handler(({ input }) => accounts.remove(input.id)),
-      importT3: operations.providers.importT3.handler(() => accounts.importT3()),
       login: operations.providers.login.handler(({ input, signal }) => surfacedStream(accounts.login(input.id, signal))),
       loginCode: operations.providers.loginCode.handler(({ input }) => accounts.loginCode(input.id, input.code)),
       favorites: operations.providers.favorites.handler(() => conversation.favorites()),
@@ -107,6 +107,13 @@ export function createEngineRouter({ startedAt, observability, receiver, databas
       remove: operations.routines.remove.handler(({ input }) => {
         routines.remove(input.id)
       }),
+    },
+    refine: {
+      start: operations.refine.start.handler(() => refine.start()),
+      events: operations.refine.events.handler(({ signal }) => surfacedStream(refine.events(signal))),
+      settings: operations.refine.settings.handler(() => refine.settings()),
+      configure: operations.refine.configure.handler(({ input }) => refine.configure(input)),
+      last: operations.refine.last.handler(() => refine.last()),
     },
     appointments: {
       events: operations.appointments.events.handler(({ signal }) => surfacedStream(appointments.events(signal))),
@@ -144,8 +151,9 @@ export function createEngineRouter({ startedAt, observability, receiver, databas
     },
     google: {
       events: operations.google.events.handler(({ signal }) => surfacedStream(google.events(signal))),
-      connect: operations.google.connect.handler(() => google.connect()),
-      disconnect: operations.google.disconnect.handler(() => google.disconnect()),
+      connect: operations.google.connect.handler(({ input }) => google.connect(input?.account)),
+      cancel: operations.google.cancel.handler(() => google.cancel()),
+      disconnect: operations.google.disconnect.handler(({ input }) => google.disconnect(input.account)),
     },
     discord: {
       status: operations.discord.status.handler(() => discord.status()),

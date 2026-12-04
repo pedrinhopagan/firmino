@@ -10,13 +10,20 @@ import type { Trigger } from "@src/shared/trigger"
 import { storedTrigger } from "./triggers"
 import { openWhatsappStore } from "./whatsapp/whatsapp-store"
 
-/** Small persisted values: the provider accounts, the active account, each account's model and session to resume, each model's effort, how many memories each provider session has read, the favorite models, the linked WhatsApp account with its keys, the Google account with its tokens and the Gmail history id e-mail Gatilhos watch from, and the Discord account with its token. */
-type StateKey = "accounts" | "account" | "favorites" | `model.${string}` | `effort.${string}` | `session.${string}` | `memory.read.${string}` | "whatsapp.auth" | "whatsapp.account" | "google.credentials" | "google.account" | "google.historyId" | "discord.token" | "discord.account" | "zen.identity"
+/** Small persisted values: the provider accounts, the active account, each account's model and session to resume, each model's effort, how many memories each provider session has read, the favorite models, the linked WhatsApp account with its keys, the connected Google accounts, each with its tokens and the Gmail history id e-mail Gatilhos watch it from, and the Discord account with its token. */
+type StateKey = "accounts" | "account" | "favorites" | `model.${string}` | `effort.${string}` | `session.${string}` | `memory.read.${string}` | "whatsapp.auth" | "whatsapp.account" | "google.accounts" | `google.credentials.${string}` | `google.historyId.${string}` | "discord.token" | "discord.account" | "zen.identity" | "refine.settings" | "refine.last"
 
 /** A messages row, whose work log is JSON and exists only on answers that did some work. */
-const storedMessage = conversationMessage.omit({ work: true })
-  .extend({ work: z.string().transform((value): unknown => JSON.parse(value)).pipe(z.array(workEntry)).nullable() })
-  .transform(({ work, ...message }): ConversationMessage => ({ ...message, ...(work ? { work } : {}) }))
+const storedMessage = conversationMessage.omit({ work: true, images: true })
+  .extend({
+    work: z.string().transform((value): unknown => JSON.parse(value)).pipe(z.array(workEntry)).nullable(),
+    images: z.string().transform((value): unknown => JSON.parse(value)).pipe(z.array(z.string())).nullable(),
+  })
+  .transform(({ work, images, ...message }): ConversationMessage => ({
+    ...message,
+    ...(work ? { work } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
+  }))
 
 const messagePageSize = 50
 const transcriptLimit = 20
@@ -50,6 +57,10 @@ export function openDatabase(path: string) {
     db.run("ALTER TABLE messages ADD COLUMN work TEXT")
   }
 
+  if (!db.query("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'images'").get()) {
+    db.run("ALTER TABLE messages ADD COLUMN images TEXT")
+  }
+
   // Messages from before provider accounts belong to the default account, whose id is the provider's.
   // It runs on every start, because an Engine from before accounts can still write to this file after the column exists.
   db.run("UPDATE messages SET account = provider WHERE account IS NULL")
@@ -63,6 +74,11 @@ export function openDatabase(path: string) {
   // Favorites starred per provider, before accounts, belong to the provider's default account.
   db.run("INSERT OR IGNORE INTO state (key, value) SELECT 'favorites', (SELECT json_group_array(json_object('account', json_extract(favorite.value, '$.provider'), 'model', json_extract(favorite.value, '$.model'))) FROM json_each(state.value) AS favorite) FROM state WHERE key = 'model.favorites'")
   db.run("DELETE FROM state WHERE key = 'model.favorites'")
+  // The one Google account connected before several were allowed becomes the first of the list, keeping its tokens and history id.
+  db.run("INSERT OR IGNORE INTO state (key, value) SELECT 'google.accounts', json_array(value) FROM state WHERE key = 'google.account'")
+  db.run("INSERT OR IGNORE INTO state (key, value) SELECT 'google.credentials.' || account.value, credentials.value FROM state AS account JOIN state AS credentials ON credentials.key = 'google.credentials' WHERE account.key = 'google.account'")
+  db.run("INSERT OR IGNORE INTO state (key, value) SELECT 'google.historyId.' || account.value, history.value FROM state AS account JOIN state AS history ON history.key = 'google.historyId' WHERE account.key = 'google.account'")
+  db.run("DELETE FROM state WHERE key IN ('google.account', 'google.credentials', 'google.historyId')")
   db.run(`CREATE TABLE IF NOT EXISTS routines (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -110,10 +126,10 @@ export function openDatabase(path: string) {
     PRIMARY KEY (size, lo)
   ) WITHOUT ROWID`)
 
-  const columns = "id, role, text, provider, account, routine, trigger, work, created_at AS createdAt"
+  const columns = "id, role, text, provider, account, routine, trigger, work, images, created_at AS createdAt"
   const pageMessages = db.query<unknown, { before: number; limit: number }>(`SELECT ${columns} FROM messages WHERE id < $before ORDER BY id DESC LIMIT $limit`)
   const unseenMessages = db.query<unknown, { account: string; limit: number }>(`SELECT ${columns} FROM messages WHERE id > COALESCE((SELECT MAX(id) FROM messages WHERE account = $account AND role = 'assistant'), 0) ORDER BY id DESC LIMIT $limit`)
-  const insertMessage = db.query<unknown, Omit<ConversationMessage, "id" | "work"> & { work: string | null }>(`INSERT INTO messages (role, text, provider, account, routine, trigger, work, created_at) VALUES ($role, $text, $provider, $account, $routine, $trigger, $work, $createdAt) RETURNING ${columns}`)
+  const insertMessage = db.query<unknown, Omit<ConversationMessage, "id" | "work" | "images"> & { work: string | null; images: string | null }>(`INSERT INTO messages (role, text, provider, account, routine, trigger, work, images, created_at) VALUES ($role, $text, $provider, $account, $routine, $trigger, $work, $images, $createdAt) RETURNING ${columns}`)
   const messages = (rows: unknown[]) => rows.map((row) => parse(storedMessage, row))
   const readState = db.query<{ value: string }, { key: StateKey }>("SELECT value FROM state WHERE key = $key")
   const writeState = db.query<null, { key: StateKey; value: string }>("INSERT INTO state (key, value) VALUES ($key, $value) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
@@ -185,8 +201,8 @@ export function openDatabase(path: string) {
       },
       /** The latest messages since the account's last answer, oldest first: what it has not seen. A turn stopped before delivery leaves no answer, so its context is sent again. */
       unseenBy: (account: string) => messages(unseenMessages.all({ account, limit: transcriptLimit })).toReversed(),
-      insert(message: Pick<ConversationMessage, "role" | "text" | "provider" | "account" | "work"> & { routine?: string; trigger?: string }) {
-        const row = insertMessage.get({ ...message, routine: message.routine ?? null, trigger: message.trigger ?? null, work: message.work ? JSON.stringify(message.work) : null, createdAt: new Date().toISOString() })
+      insert(message: Pick<ConversationMessage, "role" | "text" | "provider" | "account" | "work" | "images"> & { routine?: string; trigger?: string }) {
+        const row = insertMessage.get({ ...message, routine: message.routine ?? null, trigger: message.trigger ?? null, work: message.work ? JSON.stringify(message.work) : null, images: message.images?.length ? JSON.stringify(message.images) : null, createdAt: new Date().toISOString() })
 
         if (!row) {
           throw new Error("Message insert returned no row")

@@ -11,10 +11,18 @@ export const compactSize = { width: 400, height: 640 }
 export const wideSize = { width: 1200, height: compactSize.height }
 export const toastWidth = compactSize.width
 
-/** The main window sits at the bottom right of the screen under the cursor; the Compromissos' alert at the top right, over every other window. */
-function kwinScript({ resourceClass, toastCaption }: { resourceClass: string; toastCaption: string }) {
+export interface NoticeCaptions {
+  /** The Compromissos' alert, at the top right. */
+  toastCaption: string
+  /** The prompt refine's notice, at the bottom right. */
+  refineCaption: string
+}
+
+/** The main window and the refine's notice sit at the bottom right of the screen under the cursor; the Compromissos' alert at the top right. The two notices stay over every other window. */
+function kwinScript({ resourceClass, toastCaption, refineCaption }: { resourceClass: string } & NoticeCaptions) {
   return `const resourceClass = ${JSON.stringify(resourceClass)}
 const toastCaption = ${JSON.stringify(toastCaption)}
+const notices = ${JSON.stringify([toastCaption, refineCaption])}
 const margin = ${margin}
 
 function place(window, output) {
@@ -30,16 +38,16 @@ function place(window, output) {
   }
 }
 
-/** The last window active other than the alert, which gets the focus back when an alert opens. */
+/** The last window active other than a notice, which gets the focus back when a notice opens. */
 let lastActive = workspace.activeWindow
 
 workspace.windowActivated.connect((window) => {
-  if (window && window.caption !== toastCaption) {
+  if (window && !notices.includes(window.caption)) {
     lastActive = window
   }
 })
 
-/** KWin activates a new window, so an opening alert would take the focus from what the user types in; this gives it back once. */
+/** KWin activates a new window, so an opening notice would take the focus from what the user types in; this gives it back once. */
 function keepFocus(window) {
   function giveBack() {
     if (lastActive) {
@@ -71,7 +79,7 @@ function anchor(window) {
 
   place(window, workspace.screenAt(workspace.cursorPos))
 
-  if (window.caption === toastCaption) {
+  if (notices.includes(window.caption)) {
     window.keepAbove = true
     window.skipTaskbar = true
     window.skipSwitcher = true
@@ -98,9 +106,9 @@ function kwinCall(method: string, ...args: string[]) {
 }
 
 export class WindowPlacement {
-  private kwinPlugin?: string
+  private kwinScript?: { file: string; plugin: string }
 
-  async start(options: { resourceClass: string; toastCaption: string; directory: string }) {
+  async start(options: { resourceClass: string; directory: string } & NoticeCaptions) {
     if (process.platform !== "linux" || !process.env.XDG_CURRENT_DESKTOP?.includes("KDE")) {
       return
     }
@@ -109,6 +117,30 @@ export class WindowPlacement {
     const file = join(options.directory, "kwin-placement.js")
     await writeFile(file, kwinScript(options))
     await kwinCall("unloadScript", `string:${plugin}`)
+    await this.load({ file, plugin })
+    this.kwinScript = { file, plugin }
+  }
+
+  /** KWin can drop the script while the app runs, and a window opened without it lands wherever KWin chooses; a window in the wrong place is not worth failing an open over. */
+  async ensureLoaded() {
+    if (!this.kwinScript) {
+      return
+    }
+
+    await this.reload(this.kwinScript).catch((error: unknown) => {
+      console.warn("KWin placement not reloaded.", error instanceof Error ? error.message : error)
+    })
+  }
+
+  private async reload(script: { file: string; plugin: string }) {
+    const { stdout } = await kwinCall("isScriptLoaded", `string:${script.plugin}`)
+
+    if (!stdout.includes("boolean true")) {
+      await this.load(script)
+    }
+  }
+
+  private async load({ file, plugin }: { file: string; plugin: string }) {
     const { stdout } = await kwinCall("loadScript", `string:${file}`, `string:${plugin}`)
     const id = /int32 (-?\d+)/.exec(stdout)?.[1]
 
@@ -118,12 +150,11 @@ export class WindowPlacement {
 
     // KWin reuses script ids after an unload, so `/Scripting/Script<id>.run` can start another script; `start()` runs every loaded one, and the script anchors a window that already exists.
     await kwinCall("start")
-    this.kwinPlugin = plugin
   }
 
   async stop() {
-    if (this.kwinPlugin) {
-      await kwinCall("unloadScript", `string:${this.kwinPlugin}`)
+    if (this.kwinScript) {
+      await kwinCall("unloadScript", `string:${this.kwinScript.plugin}`)
     }
   }
 
@@ -134,10 +165,11 @@ export class WindowPlacement {
   }
 
   /** Where the compositor lets a window place itself, as on X11; on KDE the script places it. */
-  placeToast(window: BrowserWindow) {
+  placeNotice(window: BrowserWindow, corner: "top" | "bottom") {
     const [width = toastWidth, height = 1] = window.getSize()
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
-    window.setBounds({ x: area.x + area.width - width - margin, y: area.y + margin, width, height })
+    const y = corner === "top" ? area.y + margin : area.y + area.height - height - margin
+    window.setBounds({ x: area.x + area.width - width - margin, y, width, height })
   }
 
   resize(window: BrowserWindow, size: { width: number; height: number }) {

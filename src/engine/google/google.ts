@@ -14,6 +14,7 @@ const refreshMarginMs = 60_000
 const rateLimitRetryDelayMs = 400
 const failure = z.looseObject({ error: z.looseObject({ message: z.string().optional() }).optional() })
 const profile = z.looseObject({ emailAddress: z.string().min(1) })
+const storedAccounts = z.array(z.string().min(1))
 
 /** A Google API answered with an error status; `message` carries Google's own explanation, such as an API not enabled for the project. */
 export class GoogleApiError extends Error {
@@ -22,16 +23,35 @@ export class GoogleApiError extends Error {
   }
 }
 
+/** Calls a Google API as one account and parses the answer. */
+export type GoogleRequest = <Schema extends z.ZodType>(schema: Schema, url: string, init?: RequestInit) => Promise<z.output<Schema>>
+
+/** The connected accounts as the agent's tools see them. */
+export interface GoogleAccounts {
+  /** The connected addresses, in the order they were connected. */
+  list(): string[]
+  /** The account the tool acts as: the one named, or the first connected when none is. */
+  pick(account?: string): { account: string; request: GoogleRequest }
+}
+
+/** The `account` input every Gmail and Calendar tool takes. */
+export const accountInput = z.string().trim().min(1).optional().describe("Which connected Google account to act as, by its address (google_accounts lists them). Defaults to the first account connected.")
+
+function text(value: string) {
+  return { content: [{ type: "text" as const, text: value }] }
+}
+
 /**
- * Firmino's Google connection: one consent for Gmail and Calendar, the stored tokens, the agent's tools and the e-mail watch for Gatilhos.
+ * Firmino's Google connections: one consent per account for Gmail and Calendar, the stored tokens, the agent's tools and an e-mail watch per account for Gatilhos.
  * Until the user connects, it costs nothing: no request, no timer. Main opens the consent page because only it has the desktop session.
  */
-export class Google {
-  private status: GoogleStatus = { state: "disconnected" }
+export class Google implements GoogleAccounts {
+  private accounts: string[] = []
+  private error?: string
   private authorization?: ReturnType<typeof startAuthorization>
-  private refreshing?: Promise<GoogleCredentials>
+  private readonly refreshing = new Map<string, Promise<GoogleCredentials>>()
+  private readonly watches = new Map<string, MailWatch>()
   private readonly publisher = new EventPublisher<{ status: GoogleStatus }>()
-  private readonly mail: MailWatch
 
   constructor(
     private readonly database: FirminoDatabase,
@@ -39,47 +59,55 @@ export class Google {
     private readonly triggers: Pick<Triggers, "deliver" | "mayMessage" | "wants">,
     private readonly openConsent: (url: string) => void,
     private readonly client?: GoogleClient,
-  ) {
-    this.mail = new MailWatch({ database, observability, triggers, request: this.request })
-  }
+  ) {}
 
-  /** Restores a stored connection without calling Google, and starts the e-mail watch when a Gatilho needs it. */
+  /** Restores the stored connections without calling Google, and starts the e-mail watches when a Gatilho needs them. */
   resume() {
-    const account = this.database.state.get("google.account")
+    const stored = this.database.state.get("google.accounts")
+    const accounts = stored ? parse(storedAccounts, JSON.parse(stored)) : []
+    this.accounts = accounts.filter((account) => this.database.state.get(`google.credentials.${account}`))
 
-    if (!account || !this.database.state.get("google.credentials")) {
-      return
+    if (this.accounts.length !== accounts.length) {
+      this.save()
     }
 
-    this.publish({ state: "connected", account })
-    this.mail.sync(true)
+    this.publish()
+    this.watchMail()
   }
 
-  connect() {
-    if (this.status.state !== "disconnected") {
-      return this.status
+  /** Opens Google's consent page for one more account, preselecting `loginHint`; an account already connected gets fresh tokens. */
+  connect(loginHint?: string) {
+    if (this.authorization) {
+      return this.status()
     }
 
     if (!this.client) {
-      this.publish({ state: "disconnected", error: "Este build do Firmino não tem o cliente OAuth do Google." })
+      this.error = "Este build do Firmino não tem o cliente OAuth do Google."
+      this.publish()
 
-      return this.status
+      return this.status()
     }
 
-    const authorization = startAuthorization(this.client)
+    const authorization = startAuthorization(this.client, loginHint)
     this.authorization = authorization
-    this.publish({ state: "connecting" })
+    this.error = undefined
+    this.publish()
     void this.complete(authorization)
     this.openConsent(authorization.authorizationUrl)
 
-    return this.status
+    return this.status()
   }
 
-  /** Cancels a consent in progress, or revokes the connection and forgets its tokens. */
-  async disconnect() {
+  /** Cancels a consent in progress. */
+  cancel() {
     this.authorization?.cancel()
     this.authorization = undefined
-    const stored = this.database.state.get("google.credentials")
+    this.publish()
+  }
+
+  /** Revokes one account's connection and forgets its tokens. */
+  async disconnect(account: string) {
+    const stored = this.database.state.get(`google.credentials.${account}`)
 
     if (stored) {
       await revokeCredentials(parseCredentials(stored)).catch((error: unknown) => {
@@ -87,46 +115,88 @@ export class Google {
       })
     }
 
-    this.forget()
-    this.publish({ state: "disconnected" })
+    this.forget(account)
+    this.error = undefined
+    this.publish()
   }
 
   async *events(signal?: AbortSignal) {
     const live = this.publisher.subscribe("status", { signal })
 
-    yield this.status
+    yield this.status()
     yield* live
   }
 
-  /** Starts or stops the e-mail watch after a Gatilho changed. */
+  /** Starts or stops each account's e-mail watch after a Gatilho changed. */
   watchMail() {
-    this.mail.sync(this.status.state === "connected")
+    for (const account of this.accounts) {
+      this.watch(account).sync(true)
+    }
   }
 
   close() {
     this.authorization?.cancel()
-    this.mail.close()
+
+    for (const watch of this.watches.values()) {
+      watch.close()
+    }
+  }
+
+  list() {
+    return [...this.accounts]
+  }
+
+  pick(account?: string) {
+    const first = this.accounts[0]
+
+    if (!first) {
+      throw new Error("Google is not connected. Ask the user to connect it in Conexões.")
+    }
+
+    if (account === undefined) {
+      return { account: first, request: this.requestAs(first) }
+    }
+
+    const chosen = this.accounts.find((candidate) => candidate.toLowerCase() === account.toLowerCase())
+
+    if (!chosen) {
+      throw new Error(`${account} is not connected. Connected Google accounts: ${this.accounts.join(", ")}`)
+    }
+
+    return { account: chosen, request: this.requestAs(chosen) }
   }
 
   registerTools(server: McpServer) {
-    registerGmailTools(server, { request: this.request, triggers: this.triggers, observability: this.observability })
-    registerCalendarTools(server, { request: this.request, triggers: this.triggers, observability: this.observability })
+    server.registerTool("google_accounts", {
+      description: "List the Google accounts connected to Firmino, first (the default for Gmail and Calendar tools) first. Each one has its own Gmail and Calendar.",
+      inputSchema: {},
+    }, () => {
+      if (this.accounts.length === 0) {
+        return text("No Google account is connected. The user connects them in Conexões.")
+      }
+
+      return text(this.accounts.map((account, index) => index === 0 ? `${account} (default)` : account).join("\n"))
+    })
+    registerGmailTools(server, { google: this, triggers: this.triggers, observability: this.observability })
+    registerCalendarTools(server, { google: this, triggers: this.triggers, observability: this.observability })
   }
 
-  /** Calls a Google API with the stored tokens, refreshing them when they expire or Google rejects them, and parses the answer. */
-  readonly request = async <Schema extends z.ZodType>(schema: Schema, url: string, init?: RequestInit): Promise<z.output<Schema>> => {
-    const response = await this.send(url, init, true)
-    const payload: unknown = response.status === 204 ? {} : await response.json().catch(() => ({}))
+  /** Calls a Google API with `account`'s tokens, refreshing them when they expire or Google rejects them, and parses the answer. */
+  private requestAs(account: string): GoogleRequest {
+    return async (schema, url, init) => {
+      const response = await this.send(account, url, init, true)
+      const payload: unknown = response.status === 204 ? {} : await response.json().catch(() => ({}))
 
-    if (!response.ok) {
-      throw new GoogleApiError(response.status, `Google answered ${response.status}: ${parse(failure, payload).error?.message ?? "unknown error"}`)
+      if (!response.ok) {
+        throw new GoogleApiError(response.status, `Google answered ${response.status}: ${parse(failure, payload).error?.message ?? "unknown error"}`)
+      }
+
+      return parse(schema, payload)
     }
-
-    return parse(schema, payload)
   }
 
-  private async send(url: string, init: RequestInit | undefined, retry: boolean): Promise<Response> {
-    const credentials = await this.credentials()
+  private async send(account: string, url: string, init: RequestInit | undefined, retry: boolean): Promise<Response> {
+    const credentials = await this.credentials(account)
     const response = await fetch(url, { ...init, headers: { authorization: `Bearer ${credentials.accessToken}`, ...(init?.body ? { "content-type": "application/json" } : {}) } })
 
     if (!retry || (response.status !== 401 && response.status !== 429)) {
@@ -134,19 +204,19 @@ export class Google {
     }
 
     if (response.status === 401) {
-      await this.refresh(credentials)
+      await this.refresh(account, credentials)
     } else {
       await Bun.sleep(rateLimitRetryDelayMs)
     }
 
-    return this.send(url, init, false)
+    return this.send(account, url, init, false)
   }
 
-  private async credentials() {
-    const stored = this.database.state.get("google.credentials")
+  private async credentials(account: string) {
+    const stored = this.database.state.get(`google.credentials.${account}`)
 
     if (!stored) {
-      throw new Error("Google is not connected. Ask the user to connect it in Conexões.")
+      throw new Error(`Google account ${account} is not connected. Ask the user to connect it in Conexões.`)
     }
 
     const credentials = parseCredentials(stored)
@@ -155,19 +225,27 @@ export class Google {
       return credentials
     }
 
-    return this.refresh(credentials)
+    return this.refresh(account, credentials)
   }
 
-  /** One refresh at a time, so parallel calls share it; a grant Google no longer accepts ends the connection. */
-  private refresh(credentials: GoogleCredentials) {
-    if (!this.client) {
+  /** One refresh at a time per account, so parallel calls share it; a grant Google no longer accepts ends that account's connection. */
+  private refresh(account: string, credentials: GoogleCredentials) {
+    const client = this.client
+
+    if (!client) {
       throw new Error("This Firmino build has no Google OAuth client")
     }
 
-    this.refreshing ??= refreshCredentials(this.client, credentials).then((refreshed) => {
+    const pending = this.refreshing.get(account)
+
+    if (pending) {
+      return pending
+    }
+
+    const refreshing = refreshCredentials(client, credentials).then((refreshed) => {
       // A disconnect during the refresh already forgot the tokens; saving these would bring them back.
-      if (this.database.state.get("google.credentials")) {
-        this.database.state.set("google.credentials", JSON.stringify(refreshed))
+      if (this.database.state.get(`google.credentials.${account}`)) {
+        this.database.state.set(`google.credentials.${account}`, JSON.stringify(refreshed))
       }
 
       return refreshed
@@ -176,55 +254,88 @@ export class Google {
         throw error
       }
 
-      this.forget()
-      this.publish({ state: "disconnected", error: "O Google encerrou o acesso do Firmino. Conecte de novo." })
+      this.forget(account)
+      this.error = `O Google encerrou o acesso do Firmino a ${account}. Conecte de novo.`
+      this.publish()
       this.observability.event({ name: "google.grantended" })
 
-      throw new Error("Google ended Firmino's access. Ask the user to connect Google again in Conexões.", { cause: error })
+      throw new Error(`Google ended Firmino's access to ${account}. Ask the user to connect it again in Conexões.`, { cause: error })
     }).finally(() => {
-      this.refreshing = undefined
+      this.refreshing.delete(account)
     })
+    this.refreshing.set(account, refreshing)
 
-    return this.refreshing
+    return refreshing
   }
 
   private async complete(authorization: ReturnType<typeof startAuthorization>) {
     try {
       const credentials = await authorization.credentials
-      this.database.state.set("google.credentials", JSON.stringify(credentials))
-      const { emailAddress } = await this.request(profile, `${gmailApi}/profile`)
+      const response = await fetch(`${gmailApi}/profile`, { headers: { authorization: `Bearer ${credentials.accessToken}` } })
+
+      if (!response.ok) {
+        throw new GoogleApiError(response.status, `Google answered ${response.status} to the profile request`)
+      }
+
+      const { emailAddress } = parse(profile, await response.json())
 
       if (this.authorization !== authorization) {
+        await revokeCredentials(credentials).catch(() => {})
+
         return
       }
 
       this.authorization = undefined
-      this.database.state.set("google.account", emailAddress)
-      this.publish({ state: "connected", account: emailAddress })
+      this.database.state.set(`google.credentials.${emailAddress}`, JSON.stringify(credentials))
+
+      if (!this.accounts.includes(emailAddress)) {
+        this.accounts.push(emailAddress)
+        this.save()
+      }
+
+      this.publish()
       this.observability.event({ name: "google.connected" })
-      this.mail.sync(true)
+      this.watch(emailAddress).sync(true)
     } catch (error) {
       if (this.authorization !== authorization) {
         return
       }
 
       this.authorization = undefined
-      this.forget()
       this.observability.event({ name: "google.connectfailed", error })
-      this.publish({ state: "disconnected", error: error instanceof GoogleConsentError ? error.message : "O Google não concluiu a conexão. Tente de novo." })
+      this.error = error instanceof GoogleConsentError ? error.message : "O Google não concluiu a conexão. Tente de novo."
+      this.publish()
     }
   }
 
-  private forget() {
-    this.database.state.set("google.credentials", undefined)
-    this.database.state.set("google.account", undefined)
-    this.mail.sync(false)
+  private watch(account: string) {
+    let watch = this.watches.get(account)
+
+    if (!watch) {
+      watch = new MailWatch({ database: this.database, account, observability: this.observability, triggers: this.triggers, request: this.requestAs(account) })
+      this.watches.set(account, watch)
+    }
+
+    return watch
   }
 
-  private publish(status: GoogleStatus) {
-    this.status = status
-    this.publisher.publish("status", status)
+  private forget(account: string) {
+    this.database.state.set(`google.credentials.${account}`, undefined)
+    this.watches.get(account)?.sync(false)
+    this.watches.delete(account)
+    this.accounts = this.accounts.filter((candidate) => candidate !== account)
+    this.save()
+  }
+
+  private save() {
+    this.database.state.set("google.accounts", this.accounts.length > 0 ? JSON.stringify(this.accounts) : undefined)
+  }
+
+  private status(): GoogleStatus {
+    return { accounts: [...this.accounts], connecting: !!this.authorization, ...(this.error ? { error: this.error } : {}) }
+  }
+
+  private publish() {
+    this.publisher.publish("status", this.status())
   }
 }
-
-export type GoogleRequest = Google["request"]

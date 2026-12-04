@@ -1,10 +1,13 @@
 import { z } from "zod"
 
-/** Where the Google connection stands. `connecting` waits for consent in the system browser; `disconnected` says why the last attempt or session ended. */
-export const googleStatus = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("disconnected"), error: z.string().optional() }),
-  z.object({ state: z.literal("connecting") }),
-  z.object({ state: z.literal("connected"), account: z.string() }),
-])
+/**
+ * Where the Google connections stand: the connected accounts in the order they were connected, whether a consent waits in the system browser,
+ * and why the last attempt or session ended.
+ */
+export const googleStatus = z.object({
+  accounts: z.array(z.string()),
+  connecting: z.boolean(),
+  error: z.string().optional(),
+})
 
 export type GoogleStatus = z.infer<typeof googleStatus>

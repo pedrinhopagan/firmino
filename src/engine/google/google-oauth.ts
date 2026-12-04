@@ -124,9 +124,9 @@ export async function revokeCredentials(credentials: GoogleCredentials) {
 
 /**
  * Starts the loopback flow: a one-shot server on a random port receives Google's redirect, and PKCE binds the code to this attempt.
- * `credentials` settles once the user consents, denies or the attempt is cancelled.
+ * `loginHint` preselects an address on Google's account chooser. `credentials` settles once the user consents, denies or the attempt is cancelled.
  */
-export function startAuthorization(client: GoogleClient) {
+export function startAuthorization(client: GoogleClient, loginHint?: string) {
   const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
   const state = crypto.randomUUID()
   const settle = Promise.withResolvers<GoogleCredentials>()
@@ -194,7 +194,9 @@ export function startAuthorization(client: GoogleClient) {
     code_challenge_method: "S256",
     state,
     access_type: "offline",
-    prompt: "consent",
+    // With another account already connected, Google would otherwise reuse the browser's current session without asking which account to connect.
+    prompt: "select_account consent",
+    ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString()
 
   return {

@@ -9,6 +9,8 @@ import { subscribeChatEvents } from "./chat/chat-events"
 import { subscribeGoogleEvents } from "./connections/google-events"
 import { subscribeWhatsappEvents } from "./connections/whatsapp-events"
 import { createEngineClient } from "./engine-client"
+import { RefineToast } from "./refine/refine-card"
+import { subscribeRefineEvents } from "./refine/refine-events"
 import { openAppointment } from "./settings/menu-navigation"
 import { startTheme } from "./theme/theme"
 import "./styles.css"
@@ -19,11 +21,12 @@ if (!root) {
   throw new Error("Renderer root is missing")
 }
 
-/** Main opens the Compromissos' alert window on the same page, with this hash. */
+/** Main opens the notice windows on the same page: the Compromissos' alert with this hash, the prompt refine's with `#refine`. */
 const toast = location.hash === "#toast"
+const refine = location.hash === "#refine"
 
 // Before any await: Main can ask for a Compromisso as soon as a new window loads.
-if (!toast) {
+if (!toast && !refine) {
   window.desktop.onOpenAppointment(openAppointment)
 }
 
@@ -31,19 +34,36 @@ startTheme()
 
 const client = createEngineClient(await window.desktop.getEngineConnection())
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } })
-subscribeAppointmentEvents(client)
 
-if (!toast) {
+if (refine) {
+  subscribeRefineEvents(client)
+} else {
+  subscribeAppointmentEvents(client)
+}
+
+if (!toast && !refine) {
   subscribeChatEvents({ client, queryClient })
   subscribeBrowserEvents()
   subscribeWhatsappEvents(client)
   subscribeGoogleEvents(client)
 }
 
+function Root() {
+  if (refine) {
+    return <RefineToast />
+  }
+
+  if (toast) {
+    return <AppointmentToast client={client} />
+  }
+
+  return <App client={client} />
+}
+
 ReactDOM.createRoot(root).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      {toast ? <AppointmentToast client={client} /> : <App client={client} />}
+      <Root />
     </QueryClientProvider>
   </React.StrictMode>,
 )

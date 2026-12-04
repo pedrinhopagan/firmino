@@ -1,4 +1,4 @@
-import { ArrowPathIcon, BoltIcon, CalendarIcon, CheckCircleIcon, CheckIcon, ComputerDesktopIcon, CpuChipIcon, LightBulbIcon, LinkIcon, MoonIcon, SunIcon, SwatchIcon } from "@heroicons/react/16/solid"
+import { ArrowPathIcon, BoltIcon, CalendarIcon, CheckCircleIcon, CheckIcon, ComputerDesktopIcon, CpuChipIcon, LightBulbIcon, LinkIcon, MoonIcon, SparklesIcon, SunIcon, SwatchIcon } from "@heroicons/react/16/solid"
 import { useStore } from "@tanstack/react-store"
 import { Connections } from "../connections/connections"
 import { setTheme, setThemeMode, type ThemeMode, themeModes, themeStore, themeVariant } from "../theme/theme"
@@ -7,6 +7,7 @@ import { SettingsSection } from "../ui/settings-section"
 import { Appointments } from "./appointments"
 import { MemorySettings } from "./memory-settings"
 import { ProviderAccounts } from "./provider-accounts"
+import { RefineSettings } from "./refine-settings"
 import { Routines, Schedules } from "./routines"
 import { Triggers } from "./triggers"
 
@@ -14,6 +15,7 @@ import { Triggers } from "./triggers"
 export const settingsPages = {
   appearance: { label: "Aparência", description: "Modo e tema", icon: SwatchIcon, Page: Appearance },
   providers: { label: "Fornecedores", description: "Contas do Codex e do Claude", icon: CpuChipIcon, Page: ProviderAccounts },
+  refine: { label: "Refinar prompt", description: "Alt+R no T3 Code ou em outro app", icon: SparklesIcon, Page: RefineSettings },
   connections: { label: "Conexões", description: "WhatsApp, Google e navegador", icon: LinkIcon, Page: Connections },
   memory: { label: "Memória", description: "O que o Firmino anotou sobre você", icon: LightBulbIcon, Page: MemorySettings },
   appointments: { label: "Compromissos", description: "O que você precisa fazer num dia", icon: CheckCircleIcon, Page: Appointments },

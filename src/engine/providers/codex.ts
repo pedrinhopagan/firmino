@@ -4,7 +4,7 @@ import type { ProviderStatus } from "@src/shared/conversation"
 import { providerEffort } from "@src/shared/conversation"
 import { parse } from "@src/shared/parse"
 import { firminoMcpTokenVariable, firminoToolTimeoutMs } from "../firmino-mcp"
-import { clipDetail, errorMessage, imagePath, firminoInstructions, markLegacy, firminoWorkingDirectory, type ProviderLaunch, type ProviderLogin, type ProviderSession, type ProviderSessionOptions, type TurnListener, type TurnResult, type WorkUpdate } from "./provider"
+import { clipDetail, errorMessage, imagePath, markLegacy, firminoWorkingDirectory, type ProviderLaunch, type ProviderLogin, type ProviderSession, type ProviderSessionOptions, type TurnListener, type TurnResult, type WorkUpdate } from "./provider"
 
 const requestTimeoutMs = 20_000
 
@@ -338,13 +338,17 @@ export class CodexSession implements ProviderSession {
       return undefined
     }
 
+    const turnInput = [
+      ...(input.images ?? []).map((image) => ({ type: "localImage" as const, path: image.path })),
+      { type: "text" as const, text: input.text, text_elements: [] },
+    ]
     const started = await server.request("turn/start", {
       ...runtimeMode,
       threadId: this.threadId,
-      input: [{ type: "text", text: input.text, text_elements: [] }],
+      input: turnInput,
       model: model.model,
       effort: input.effort ?? model.defaultReasoningEffort,
-      sandboxPolicy: { type: "dangerFullAccess" },
+      sandboxPolicy: this.options.mcp ? { type: "dangerFullAccess" } : { type: "readOnly", networkAccess: false },
     })
 
     return parse(turnResponse, started).turn.id
@@ -370,7 +374,7 @@ export class CodexSession implements ProviderSession {
 
   private async open() {
     const { launch, mcp } = this.options
-    const server = await CodexAppServer.start({ ...launch, env: { ...launch.env, [firminoMcpTokenVariable]: mcp.token } }, { notification: (method, params) => this.handle(method, params), request: (method, params) => this.ask(method, params) })
+    const server = await CodexAppServer.start({ ...launch, env: { ...launch.env, ...(mcp ? { [firminoMcpTokenVariable]: mcp.token } : {}) } }, { notification: (method, params) => this.handle(method, params), request: (method, params) => this.ask(method, params) })
     this.live = server
     void server.exited.then(() => this.lost(server))
 
@@ -385,8 +389,10 @@ export class CodexSession implements ProviderSession {
   private async openThread(server: CodexAppServer) {
     const userServersOff = parse(userMcpServersOff, await server.request("config/read", { cwd: firminoWorkingDirectory }))
     // Thread config overrides apply to resumed threads too; Codex reads the bearer token from its own environment.
-    const config = { mcp_servers: { ...userServersOff, firmino: { url: this.options.mcp.url, bearer_token_env_var: firminoMcpTokenVariable, tool_timeout_sec: firminoToolTimeoutMs / 1000 } } }
-    const thread = { ...runtimeMode, sandbox: "danger-full-access", developerInstructions: firminoInstructions, config }
+    const { mcp, instructions } = this.options
+    const firmino = mcp ? { firmino: { url: mcp.url, bearer_token_env_var: firminoMcpTokenVariable, tool_timeout_sec: firminoToolTimeoutMs / 1000 } } : {}
+    const config = { mcp_servers: { ...userServersOff, ...firmino }, ...(mcp ? {} : { project_doc_max_bytes: 0 }) }
+    const thread = { ...runtimeMode, sandbox: mcp ? "danger-full-access" : "read-only", developerInstructions: instructions, config, ...(mcp ? {} : { ephemeral: true }) }
     const resumed = this.threadId ? await server.request("thread/resume", { ...thread, threadId: this.threadId }).catch(() => undefined) : undefined
     this.threadId = parse(threadResponse, resumed ?? await server.request("thread/start", thread)).thread.id
     this.options.onSession(this.threadId)
@@ -565,4 +571,129 @@ export async function codexLogin(launch: ProviderLaunch): Promise<ProviderLogin>
     done: completed.promise.finally(() => server.process.kill()),
     cancel: () => server.process.kill(),
   }
+}
+
+const authStatus = z.object({ authMethod: z.string().nullable(), authToken: z.string().nullable() })
+const tokenClaims = z.object({ exp: z.number(), "https://api.openai.com/auth": z.object({ chatgpt_account_id: z.string() }) })
+const responseEvent = z.looseObject({
+  type: z.string(),
+  delta: z.string().optional(),
+  response: z.looseObject({ error: z.object({ message: z.string() }).nullable().optional() }).optional(),
+  error: z.looseObject({ message: z.string() }).optional(),
+})
+const tokenMarginMs = 60_000
+
+interface CodexLink {
+  url: string
+  headers: Record<string, string>
+  expiresAt: number
+  defaultModel?: string
+  socket?: Promise<WebSocket>
+}
+
+const codexLinks = new Map<string, Promise<CodexLink>>()
+const HeaderSocket = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket
+
+async function connect(launch: ProviderLaunch, refreshToken: boolean): Promise<CodexLink> {
+  const server = await CodexAppServer.start(launch)
+
+  try {
+    const [auth, models] = await Promise.all([server.request("getAuthStatus", { includeToken: true, refreshToken }), server.request("model/list", {})])
+    const { authMethod, authToken } = parse(authStatus, auth)
+    const defaultModel = parse(modelList, models).data.find((model) => model.isDefault)?.model
+
+    if (!authToken) {
+      throw new Error("O Codex não está logado.")
+    }
+
+    if (authMethod !== "chatgpt") {
+      return { url: "wss://api.openai.com/v1/responses", headers: { authorization: `Bearer ${authToken}` }, expiresAt: Infinity, ...(defaultModel ? { defaultModel } : {}) }
+    }
+
+    const claims = parse(tokenClaims, JSON.parse(Buffer.from(authToken.split(".")[1] ?? "", "base64url").toString()))
+
+    return {
+      url: "wss://chatgpt.com/backend-api/codex/responses",
+      headers: { authorization: `Bearer ${authToken}`, "chatgpt-account-id": claims["https://api.openai.com/auth"].chatgpt_account_id },
+      expiresAt: claims.exp * 1000,
+      ...(defaultModel ? { defaultModel } : {}),
+    }
+  } finally {
+    server.process.kill()
+  }
+}
+
+async function codexLink(launch: ProviderLaunch) {
+  const key = JSON.stringify(launch)
+  const cached = await codexLinks.get(key)?.catch(() => undefined)
+
+  if (cached && cached.expiresAt > Date.now() + tokenMarginMs) {
+    return cached
+  }
+
+  const link = connect(launch, false).then((fresh) => fresh.expiresAt > Date.now() + tokenMarginMs ? fresh : connect(launch, true))
+  codexLinks.set(key, link)
+
+  return await link
+}
+
+function openSocket(link: CodexLink) {
+  const opened = new Promise<WebSocket>((resolve, reject) => {
+    const socket = new HeaderSocket(link.url, { headers: { ...link.headers, originator: "firmino", "OpenAI-Beta": "responses_websockets=2026-02-06" } })
+    socket.addEventListener("open", () => resolve(socket), { once: true })
+    socket.addEventListener("error", () => reject(new Error("Não consegui conectar ao Codex.")), { once: true })
+    socket.addEventListener("close", () => {
+      if (link.socket === opened) {
+        link.socket = undefined
+      }
+    }, { once: true })
+  })
+
+  return opened
+}
+
+export async function codexSocket(launch: ProviderLaunch) {
+  const link = await codexLink(launch)
+
+  return { link, socket: await (link.socket ??= openSocket(link)) }
+}
+
+export async function codexText(launch: ProviderLaunch, request: { instructions: string; text: string; model?: string; effort?: string }) {
+  const { link, socket } = await codexSocket(launch)
+
+  return await new Promise<string>((resolve, reject) => {
+    let text = ""
+    const settle = (finish: () => void) => {
+      socket.removeEventListener("message", receive)
+      socket.removeEventListener("close", closed)
+      finish()
+    }
+    const closed = () => settle(() => reject(new Error("O Codex fechou a conexão antes de responder.")))
+    const receive = (message: MessageEvent) => {
+      const event = parse(responseEvent, JSON.parse(String(message.data)))
+
+      if (event.type === "response.output_text.delta") {
+        text += event.delta ?? ""
+      } else if (event.type === "response.completed") {
+        settle(() => resolve(text))
+      } else if (event.type === "response.failed" || event.type === "error") {
+        link.socket = undefined
+        socket.close()
+        settle(() => reject(new Error(event.response?.error?.message ?? event.error?.message ?? "O Codex não concluiu a resposta.")))
+      }
+    }
+    socket.addEventListener("message", receive)
+    socket.addEventListener("close", closed)
+    socket.send(JSON.stringify({
+      type: "response.create",
+      model: request.model ?? link.defaultModel,
+      instructions: request.instructions,
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: request.text }] }],
+      ...(request.effort ? { reasoning: { effort: request.effort } } : {}),
+      service_tier: "priority",
+      tools: [],
+      stream: true,
+      store: false,
+    }))
+  })
 }

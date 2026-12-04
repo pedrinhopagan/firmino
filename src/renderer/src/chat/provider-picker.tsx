@@ -1,21 +1,19 @@
 import { ArrowPathIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, MagnifyingGlassIcon, StarIcon as SolidStarIcon } from "@heroicons/react/16/solid"
 import { StarIcon } from "@heroicons/react/24/outline"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useStore } from "@tanstack/react-store"
 import { type KeyboardEvent, type ReactNode, type ToggleEvent, useEffect, useId, useRef, useState } from "react"
-import type { FavoriteModel, ProviderChoice, ProviderId, ProviderModel, ProviderStatus } from "@src/shared/conversation"
+import type { FavoriteModel, ProviderAccount, ProviderChoice, ProviderId, ProviderModel, ProviderStatus } from "@src/shared/conversation"
 import type { EngineClient } from "../engine-client"
 import { IconButton } from "../ui/icon-button"
 import { moveMenuFocus } from "../ui/menu-focus"
 import { Tooltip, useTooltip } from "../ui/tooltip"
 import { chatQueries } from "./chat-queries"
-import { chatStore } from "./chat-store"
 import { EffortOptions, effortLabel } from "./effort-options"
 
 export const providerNames: Record<ProviderId, string> = { codex: "Codex", claude: "Claude" }
 
 /** The OpenAI and Claude marks, as T3 Code draws them. */
-export function ProviderIcon({ provider, className }: { provider: ProviderId; className: string }) {
+function ProviderIcon({ provider, className }: { provider: ProviderId; className: string }) {
   if (provider === "claude") {
     return (
       <svg className={`fill-[#d97757] ${className}`} viewBox="0 0 256 257" aria-hidden="true">
@@ -31,9 +29,57 @@ export function ProviderIcon({ provider, className }: { provider: ProviderId; cl
   )
 }
 
+/** The first letters of an account's name, as T3 Code abbreviates its provider instances: "Dogama - Claude" is DC. */
+function initials(name: string) {
+  const words = name.replace(/[^\P{P}'’]+/gu, " ").split(/\s+/u).map((word) => word.replace(/^['’]+|['’]+$/gu, "")).filter(Boolean)
+
+  if (words.length === 1) {
+    return Array.from(words[0] ?? "").slice(0, 2).join("").toUpperCase()
+  }
+
+  return words.slice(0, 2).map((word) => Array.from(word)[0]?.toUpperCase() ?? "").join("")
+}
+
+/** The accounts that share their provider's mark with another one; an account that is on only counts the others that are on, as in T3 Code. */
+export function badgedAccounts(statuses: ProviderStatus[] = []) {
+  const accounts = statuses.map((status) => status.account)
+
+  return new Set(accounts.filter((account) => accounts.filter((other) => other.provider === account.provider && (!account.enabled || other.enabled)).length > 1).map((account) => account.id))
+}
+
+/** The provider's mark, with the account's initials when another account has the same mark. */
+export function AccountIcon({ account, badged, className }: { account: ProviderAccount; badged: boolean; className: string }) {
+  return (
+    <span className="relative inline-flex shrink-0">
+      <ProviderIcon provider={account.provider} className={className} />
+      {badged && <span className="pointer-events-none absolute -right-1 -bottom-1 flex h-3 min-w-3 items-center justify-center rounded-full border border-popover bg-background px-0.5 text-[0.4375rem] leading-none font-semibold text-muted-foreground" aria-hidden="true">{initials(account.name)}</span>}
+    </span>
+  )
+}
+
+/** Ctrl+Shift+M opens and closes the picker, as in T3 Code. */
+function useToggleShortcut(id: string, enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    function toggle(event: globalThis.KeyboardEvent) {
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === "m") {
+        event.preventDefault()
+        document.getElementById(id)?.togglePopover()
+      }
+    }
+
+    document.addEventListener("keydown", toggle)
+
+    return () => document.removeEventListener("keydown", toggle)
+  }, [id, enabled])
+}
+
 export function statusLabel(status: ProviderStatus) {
   if (!status.account.enabled) {
-    return "Desativada"
+    return "Desativada no T3 Code"
   }
 
   if (!status.installed) {
@@ -50,12 +96,8 @@ export function statusLabel(status: ProviderStatus) {
 /** One compact control opens the model list and its reasoning levels side by side. */
 export function ProviderPicker({ client }: { client: EngineClient }) {
   const queryClient = useQueryClient()
-  const { data: statuses } = useQuery(chatQueries.providers(client))
   const { data: choice } = useQuery(chatQueries.active(client))
-  const running = useStore(chatStore, (state) => state.turn !== undefined)
-  const id = useId()
-  const anchorName = `--provider-picker-${id.replace(/[^a-zA-Z0-9-]/g, "")}`
-  const { mutate: choose, isPending, error } = useMutation({
+  const { mutate, isPending, error } = useMutation({
     mutationFn: (choice: ProviderChoice) => client.providers.choose(choice),
     onSuccess: (choice) => queryClient.setQueryData(chatQueries.active(client).queryKey, choice),
   })
@@ -64,9 +106,19 @@ export function ProviderPicker({ client }: { client: EngineClient }) {
     return <div className="flex-1" />
   }
 
+  return <ChoicePicker client={client} choice={choice} pending={isPending} error={error} onChoose={mutate} shortcut />
+}
+
+export function ChoicePicker({ client, choice, pending, error, onChoose, shortcut = false }: { client: EngineClient; choice: ProviderChoice; pending: boolean; error: Error | null; onChoose: (choice: ProviderChoice) => void; shortcut?: boolean }) {
+  const { data: statuses } = useQuery(chatQueries.providers(client))
+  const id = useId()
+  const anchorName = `--provider-picker-${id.replace(/[^a-zA-Z0-9-]/g, "")}`
+  useToggleShortcut(id, shortcut)
+
   const chosen = statuses?.find((known) => known.account.id === choice.account)
   const chosenModel = chosen?.models.find((model) => (choice.model ? model.id === choice.model : model.isDefault))
-  const disabled = running || isPending
+  const disabled = pending
+  const badged = badgedAccounts(statuses)
   const modelLabel = chosenModel?.label ?? choice.model
   const effort = choice.effort ?? chosenModel?.defaultEffort
 
@@ -81,7 +133,7 @@ export function ProviderPicker({ client }: { client: EngineClient }) {
         aria-haspopup="dialog"
         aria-label={`Modelo: ${chosen?.account.name ?? "conta"}, ${modelLabel ?? "padrão"}${effort ? ` · Esforço: ${effortLabel(effort)}` : ""}`}
       >
-        {chosen && <ProviderIcon provider={chosen.account.provider} className="size-4 shrink-0" />}
+        {chosen && <AccountIcon account={chosen.account} badged={badged.has(chosen.account.id)} className="size-4" />}
         <span className="truncate">{modelLabel ?? chosen?.account.name}</span>
         {!!chosenModel?.efforts.length && effort && <>
           <span className="mx-0.5 h-3 w-px shrink-0 bg-border" aria-hidden="true" />
@@ -89,7 +141,7 @@ export function ProviderPicker({ client }: { client: EngineClient }) {
         </>}
         <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
       </button>
-      <ProviderMenu client={client} id={id} anchorName={anchorName} choice={choice} disabled={disabled} onPick={choose} />
+      <ProviderMenu client={client} id={id} anchorName={anchorName} choice={choice} disabled={disabled} onPick={onChoose} />
       {error && <span className="truncate text-2xs text-destructive-foreground" role="alert">{error.message}</span>}
     </div>
   )
@@ -104,7 +156,7 @@ const maxListRem = 21.625
 type Tab = string
 
 interface ModelRow extends FavoriteModel, Pick<ProviderModel, "label" | "legacy"> {
-  provider: ProviderId
+  owner: ProviderAccount
   favorite: boolean
 }
 
@@ -135,7 +187,7 @@ const isReady = (status: ProviderStatus) => status.installed && status.loggedIn
 function modelRows(statuses: ProviderStatus[], starred: FavoriteModel[]) {
   return statuses.filter(isReady).flatMap(({ account, models }) => models.map((model): ModelRow => ({
     account: account.id,
-    provider: account.provider,
+    owner: account,
     model: model.id,
     label: model.label,
     legacy: model.legacy,
@@ -143,28 +195,31 @@ function modelRows(statuses: ProviderStatus[], starred: FavoriteModel[]) {
   })))
 }
 
-/** A search looks across every account; otherwise Favoritos shows the starred models in starring order, and an account tab puts its favorites first. */
-function visibleRows(rows: ModelRow[], starred: FavoriteModel[], tab: Tab, search: string, accountNames: Map<string, string>) {
+/** A search looks across every account; otherwise Favoritos shows the starred models in the order of the accounts, and an account tab puts its favorites first. */
+function visibleRows(rows: ModelRow[], tab: Tab, search: string) {
   const term = search.trim().toLowerCase()
 
   if (term) {
-    return rows.filter((row) => `${row.label} ${row.model} ${accountNames.get(row.account) ?? ""}`.toLowerCase().includes(term))
+    return rows.filter((row) => `${row.label} ${row.model} ${row.owner.name}`.toLowerCase().includes(term))
   }
 
   if (tab === "favorites") {
-    return starred.flatMap((favorite) => rows.filter((row) => row.account === favorite.account && row.model === favorite.model))
+    return rows.filter((row) => row.favorite)
   }
 
   return rows.filter((row) => row.account === tab).toSorted((a, b) => Number(b.favorite) - Number(a.favorite))
 }
 
 /** Splits an account tab into the rows it lists and the older ones it folds; Favoritos and a search fold nothing. */
-function foldOlder(visible: ModelRow[], folded: (row: ModelRow) => boolean, crossAccount: boolean) {
+function foldOlder(visible: ModelRow[], folded: (row: ModelRow) => boolean, crossAccount: boolean, showOlder: boolean) {
   if (crossAccount) {
-    return { listed: visible, older: [] }
+    return { listed: visible, older: [], shown: visible }
   }
 
-  return { listed: visible.filter((row) => !folded(row)), older: visible.filter(folded) }
+  const listed = visible.filter((row) => !folded(row))
+  const older = visible.filter(folded)
+
+  return { listed, older, shown: showOlder ? [...listed, ...older] : listed }
 }
 
 /** The rows an account tab shows before its older models open: the folded ones count as their one toggle. */
@@ -196,10 +251,29 @@ function emptyLabel(statuses: ProviderStatus[] | undefined, tab: Tab, search: st
   return "Nenhum modelo encontrado."
 }
 
-function ModelOption({ row, accountName, showAccount, checked, starOnHover, disabled, onPick, onToggleFavorite }: {
+/** What a shortcut of the open menu asks for, as in T3 Code: Ctrl+1 to Ctrl+9 pick a model in view, Ctrl+Shift+↑ and ↓ move between Favoritos and the accounts. */
+function shortcutTarget(event: KeyboardEvent, tabs: Tab[], tab: Tab, shown: ModelRow[]): { tab: Tab } | { row: ModelRow } | undefined {
+  if (!event.ctrlKey || event.altKey || event.repeat) {
+    return undefined
+  }
+
+  const step = event.shiftKey ? { ArrowUp: -1, ArrowDown: 1 }[event.key] : undefined
+  const next = step === undefined ? undefined : tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length]
+  const row = event.shiftKey || !/^[1-9]$/.test(event.key) ? undefined : shown[Number(event.key) - 1]
+
+  if (next !== undefined) {
+    return { tab: next }
+  }
+
+  return row && { row }
+}
+
+function ModelOption({ row, badged, showAccount, jump, checked, starOnHover, disabled, onPick, onToggleFavorite }: {
   row: ModelRow
-  accountName: string
+  badged: boolean
   showAccount: boolean
+  /** The digit that picks this row with Ctrl. */
+  jump?: number
   checked: boolean
   starOnHover: boolean
   disabled: boolean
@@ -211,10 +285,11 @@ function ModelOption({ row, accountName, showAccount, checked, starOnHover, disa
   return (
     <div className={`group flex h-7 items-center gap-0.5 rounded-sm pr-1 hover:bg-accent has-focus-visible:bg-accent ${checked ? "bg-accent" : ""}`}>
       <button type="button" role="menuitemradio" aria-checked={checked} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2 text-left text-xs font-medium text-foreground outline-none disabled:pointer-events-none disabled:opacity-64" disabled={disabled} onClick={onPick}>
-        {showAccount && <ProviderIcon provider={row.provider} className="size-3.5 shrink-0" />}
-        <span className="min-w-0 truncate">{row.label}<span className="sr-only">, {accountName}</span></span>
+        {showAccount && <AccountIcon account={row.owner} badged={badged} className="size-3.5" />}
+        <span className="min-w-0 truncate">{row.label}<span className="sr-only">, {row.owner.name}</span></span>
+        {jump !== undefined && <kbd className="ml-auto shrink-0 rounded-sm bg-foreground/8 px-1 py-px font-sans text-2xs font-normal text-muted-foreground">Ctrl+{jump}</kbd>}
       </button>
-      <button type="button" className={`grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring ${starHidden ? "opacity-0 group-hover:opacity-100" : ""}`} aria-pressed={row.favorite} aria-label={`${row.favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"}: ${row.label}, ${accountName}`} onClick={onToggleFavorite}>
+      <button type="button" className={`grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring ${starHidden ? "opacity-0 group-hover:opacity-100" : ""}`} aria-pressed={row.favorite} aria-label={`${row.favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"}: ${row.label}, ${row.owner.name}`} onClick={onToggleFavorite}>
         <StarIcon className={`size-3 ${row.favorite ? "fill-current text-amber-400" : ""}`} aria-hidden="true" />
       </button>
       <CheckIcon className={`size-3 shrink-0 ${checked ? "" : "invisible"}`} aria-hidden="true" />
@@ -242,16 +317,16 @@ function ProviderMenu({ client, id, anchorName, choice, disabled, onPick }: { cl
   })
   const enabled = statuses.data?.filter((known) => known.account.enabled) ?? []
   const starred = favorites.data ?? []
-  const accountNames = new Map(enabled.map(({ account }) => [account.id, account.name]))
+  const badged = badgedAccounts(enabled)
   const rows = modelRows(enabled, starred)
-  const visible = visibleRows(rows, starred, tab, search, accountNames)
+  const visible = visibleRows(rows, tab, search)
   const selectedModel = choice.model ?? enabled.find((known) => known.account.id === choice.account)?.models.find((model) => model.isDefault)?.id
   const chosenModel = enabled.find((known) => known.account.id === choice.account)?.models.find((model) => model.id === selectedModel)
   const effort = choice.effort ?? chosenModel?.defaultEffort
   const isChosen = (row: ModelRow) => row.account === choice.account && row.model === selectedModel
   /** A favorite or the chosen model stays in view even when a newer one replaced it. */
   const folded = (row: ModelRow) => row.legacy && !row.favorite && !isChosen(row)
-  const { listed, older } = foldOlder(visible, folded, crossAccount)
+  const { listed, older, shown } = foldOlder(visible, folded, crossAccount, showOlder)
   const longestTab = Math.max(1, starred.length, chosenModel?.efforts.length ?? 0, ...enabled.map(({ account }) => tabLength(rows.filter((row) => row.account === account.id), folded)))
 
   useEffect(() => {
@@ -271,12 +346,15 @@ function ProviderMenu({ client, id, anchorName, choice, disabled, onPick }: { cl
     popover.current?.querySelector<HTMLButtonElement>("[aria-label=Modelos] [aria-checked=true]")?.focus()
   }, [disabled, choice, id])
 
+  const jumps = new Map(shown.slice(0, 9).map((row, index) => [row, index + 1]))
+
   const option = (row: ModelRow) => (
     <ModelOption
       key={`${row.account}:${row.model}`}
       row={row}
-      accountName={accountNames.get(row.account) ?? row.account}
+      badged={badged.has(row.account)}
       showAccount={crossAccount}
+      jump={jumps.get(row)}
       checked={isChosen(row)}
       starOnHover={tab === "favorites" && !searching}
       disabled={disabled}
@@ -321,6 +399,26 @@ function ProviderMenu({ client, id, anchorName, choice, disabled, onPick }: { cl
     searchRef.current?.focus()
   }
 
+  function handleShortcut(event: KeyboardEvent) {
+    const target = shortcutTarget(event, ["favorites", ...enabled.map((known) => known.account.id)], tab, shown)
+
+    if (!target) {
+      return
+    }
+
+    event.preventDefault()
+    event.stopPropagation()
+
+    if ("tab" in target) {
+      setSearch("")
+      showTab(target.tab)
+
+      return
+    }
+
+    pick(target.row)
+  }
+
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     const first = listed.at(0)
 
@@ -342,16 +440,17 @@ function ProviderMenu({ client, id, anchorName, choice, disabled, onPick }: { cl
       className="inset-auto m-0 mb-1 overflow-hidden rounded-lg border bg-popover p-0 text-foreground shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)] [position-area:top_span-right] [position-try-fallbacks:flip-inline]"
       style={{ positionAnchor: anchorName }}
       onToggle={handleToggle}
+      onKeyDown={handleShortcut}
     >
       <div className="flex max-h-86.5 w-92 max-w-[calc(100vw-2rem)]" style={{ minHeight: `min(calc(${listChromeRem + longestTab * rowRem}rem + 1px), ${maxListRem}rem)` }}>
-        <div className="flex w-9 shrink-0 flex-col gap-1 overflow-y-auto bg-muted/30 p-1" role="group" aria-label="Conta">
+        <div className="flex w-10 shrink-0 flex-col gap-1 overflow-y-auto bg-muted/30 p-1" role="group" aria-label="Conta">
           <RailButton label="Favoritos" pressed={tab === "favorites"} onPick={() => showTab("favorites")}>
             <SolidStarIcon className="size-5" aria-hidden="true" />
           </RailButton>
           <div className="shrink-0 border-b border-border/70" aria-hidden="true" />
           {enabled.map((status) => (
             <RailButton key={status.account.id} label={`${status.account.name} · ${statusLabel(status)}`} pressed={tab === status.account.id} onPick={() => showTab(status.account.id)}>
-              <ProviderIcon provider={status.account.provider} className={`size-5 ${isReady(status) ? "" : "opacity-50"}`} />
+              <span className={`inline-flex ${isReady(status) ? "" : "opacity-50"}`}><AccountIcon account={status.account} badged={badged.has(status.account.id)} className="size-5" /></span>
             </RailButton>
           ))}
         </div>

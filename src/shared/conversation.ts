@@ -2,11 +2,18 @@ import { z } from "zod"
 
 export const providerId = z.enum(["codex", "claude"])
 
+const messageImageMimeType = z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"])
+
+export const messageImageUpload = z.object({
+  mimeType: messageImageMimeType,
+  data: z.string().min(1),
+})
+
 /** Effort names come from the provider's model catalog. */
 export const providerEffort = z.string().min(1)
 
 /**
- * One account of a provider, as T3 Code's provider instances: its own home folder holds its login.
+ * One account of a provider: one of T3 Code's provider instances, whose own home folder holds its login.
  * Without `home`, the provider uses its default folder (~/.codex or ~/.claude).
  */
 export const providerAccount = z.object({
@@ -16,6 +23,8 @@ export const providerAccount = z.object({
   /** CODEX_HOME for Codex, CLAUDE_CONFIG_DIR for Claude. */
   home: z.string().min(1).optional(),
   binary: z.string().min(1).optional(),
+  /** Other variables T3 Code sets on the instance's CLI. */
+  env: z.record(z.string(), z.string()).optional(),
   enabled: z.boolean(),
 })
 
@@ -75,6 +84,7 @@ export const conversationMessage = z.object({
   trigger: z.string().nullable(),
   /** What the agent did before and between the paragraphs of its answer. */
   work: z.array(workEntry).optional(),
+  images: z.array(z.string()).optional(),
   createdAt: z.string(),
 })
 
@@ -116,8 +126,6 @@ export const providerChoice = z.object({
   effort: providerEffort.optional(),
 })
 
-export const newProviderAccount = providerAccount.pick({ provider: true, name: true, home: true })
-
 /** A sign-in in progress: the page Firmino opened in the browser. */
 export const providerLoginEvent = z.object({ url: z.url() })
 
@@ -125,8 +133,9 @@ export const providerLoginEvent = z.object({ url: z.url() })
 export const favoriteModel = z.object({ account: z.string(), model: z.string() })
 
 export type ProviderId = z.infer<typeof providerId>
+export type MessageImageMimeType = z.infer<typeof messageImageMimeType>
+export type MessageImageUpload = z.infer<typeof messageImageUpload>
 export type ProviderAccount = z.infer<typeof providerAccount>
-export type NewProviderAccount = z.infer<typeof newProviderAccount>
 export type ConversationMessage = z.infer<typeof conversationMessage>
 export type ConversationEvent = z.infer<typeof conversationEvent>
 export type AgentQuestion = z.infer<typeof agentQuestion>

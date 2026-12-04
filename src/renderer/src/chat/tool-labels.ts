@@ -44,6 +44,7 @@ export const toolLabels: Partial<Record<string, ToolLabel>> = {
   calendar_update: label("Alterando evento da agenda", "Alterou evento da agenda"),
   calendar_delete: label("Apagando evento da agenda", "Apagou evento da agenda"),
 
+  google_accounts: label("Consultando as contas do Google", "Consultou as contas do Google"),
   gmail_search: label("Buscando e-mails", "Buscou e-mails"),
   gmail_read_thread: label("Lendo e-mail", "Leu e-mail"),
   gmail_send: label("Enviando e-mail", "Enviou e-mail"),

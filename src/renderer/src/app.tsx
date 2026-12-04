@@ -1,4 +1,4 @@
-import { GlobeAltIcon } from "@heroicons/react/16/solid"
+import { GlobeAltIcon, XMarkIcon } from "@heroicons/react/16/solid"
 import { useStore } from "@tanstack/react-store"
 import { useEffect } from "react"
 import firminoMark from "@resources/icon.svg"
@@ -21,21 +21,35 @@ function closeDialogsWhenHidden() {
   }
 }
 
+/** Escape hides the window from the conversation, as Alt+F does; inside a menu, dialog or popover it only closes that. */
+function hideOnEscape(event: KeyboardEvent) {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog[open], :popover-open:not([role=tooltip])")) {
+    return
+  }
+
+  void window.desktop.hideWindow()
+}
+
 export function App({ client }: { client: EngineClient }) {
   const browserPage = useStore(browserStore, (state) => state.page)
   const shown = browserPage?.control === "user"
 
   useEffect(() => {
     document.addEventListener("visibilitychange", closeDialogsWhenHidden)
+    document.addEventListener("keydown", hideOnEscape)
 
-    return () => document.removeEventListener("visibilitychange", closeDialogsWhenHidden)
+    return () => {
+      document.removeEventListener("visibilitychange", closeDialogsWhenHidden)
+      document.removeEventListener("keydown", hideOnEscape)
+    }
   }, [])
 
   return (
     <main className="flex h-dvh w-full overflow-hidden rounded-shell border bg-background text-foreground">
       {shown && <BrowserPanel page={browserPage} />}
       <div className={`flex min-h-0 flex-col ${shown ? "w-[399px] shrink-0 border-l" : "min-w-0 flex-1"}`}>
-        <header className="flex h-12 shrink-0 items-center gap-1 border-b pr-2 pl-3 [-webkit-app-region:drag]">
+        <header className="flex h-12 shrink-0 items-center gap-1 border-b px-2 [-webkit-app-region:drag]">
+          <SideMenu client={client} />
           <img className="mr-1 size-5 shrink-0" src={firminoMark} alt="" />
           <h1 className="m-0 flex-1 text-sm font-medium">Firmino</h1>
           {browserPage && !shown && (
@@ -43,7 +57,9 @@ export function App({ client }: { client: EngineClient }) {
               <GlobeAltIcon aria-hidden="true" />
             </IconButton>
           )}
-          <SideMenu client={client} />
+          <IconButton className="[-webkit-app-region:no-drag]" label="Fechar" tooltipPlacement="bottom" onClick={() => void window.desktop.hideWindow()}>
+            <XMarkIcon aria-hidden="true" />
+          </IconButton>
         </header>
         <PinnedAppointments client={client} />
         <Chat client={client} />

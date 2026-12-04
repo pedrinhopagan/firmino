@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs"
-import { mkdir, rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join, resolve, sep } from "node:path"
+import { join, resolve } from "node:path"
 import { ORPCError } from "@orpc/server"
 import { z } from "zod"
-import { type NewProviderAccount, type ProviderAccount, providerAccount, type ProviderId, type ProviderStatus } from "@src/shared/conversation"
+import { type ProviderAccount, providerAccount, type ProviderId, type ProviderStatus } from "@src/shared/conversation"
 import { parse } from "@src/shared/parse"
 import type { FirminoDatabase } from "../database"
 import { adoptLoginShellPath } from "../login-shell-path"
@@ -18,12 +17,11 @@ const drivers = {
   claude: { name: "Claude", binary: "claude", home: { variable: "CLAUDE_CONFIG_DIR", folder: ".claude" }, status: claudeStatus, login: claudeLogin },
 } satisfies Record<ProviderId, unknown>
 
-/** The account each provider starts with: the CLI's own home, the one a terminal uses. */
+/** The accounts when T3 Code is not installed: each CLI's own home, the one a terminal uses. */
 const defaultAccounts: ProviderAccount[] = [
   { id: "codex", provider: "codex", name: "Codex", enabled: true },
   { id: "claude", provider: "claude", name: "Claude", enabled: true },
 ]
-const defaultIds = new Set(defaultAccounts.map((account) => account.id))
 
 const storedAccounts = z.array(providerAccount)
 
@@ -34,35 +32,44 @@ const t3Settings = z.object({
     driver: z.string(),
     displayName: z.string().optional(),
     enabled: z.boolean().default(true),
+    /** Variables T3 Code sets on the CLI; a Claude instance points CLAUDE_CONFIG_DIR at its home here. A sensitive one keeps its value in T3 Code's secrets. */
+    environment: z.array(z.object({ name: z.string(), value: z.string().optional(), sensitive: z.boolean().default(false) })).default([]),
     config: z.object({ setupMode: z.string().optional(), binaryPath: z.string().optional(), homePath: z.string().optional(), shadowHomePath: z.string().optional() }).default({}),
   })).default({}),
 })
 const t3Drivers: Record<string, ProviderId> = { codex: "codex", claudeAgent: "claude" }
-/** T3 Code's default instances are Firmino's default accounts: the same home. */
+/** T3 Code's default instances keep Firmino's default ids, so the chosen account, its models and its session survive. */
 const t3DefaultIds: Record<string, string> = { codex: "codex", claudeAgent: "claude" }
 
-/** The Codex and Claude accounts T3 Code has; none when T3 Code is not installed. */
+function readText(file: string) {
+  try {
+    return readFileSync(file, "utf8")
+  } catch {
+    return undefined
+  }
+}
+
+/** The Codex and Claude accounts T3 Code has, as it runs them; undefined when T3 Code is not installed or its settings do not parse. */
 function readT3Accounts() {
-  const file = join(t3Path(process.env.T3CODE_HOME) ?? join(homedir(), ".t3"), "userdata", "settings.json")
-  const text = (() => {
+  const text = readText(join(t3Path(process.env.T3CODE_HOME) ?? join(homedir(), ".t3"), "userdata", "settings.json"))
+
+  if (!text) {
+    return undefined
+  }
+
+  const settings = (() => {
     try {
-      return readFileSync(file, "utf8")
+      return t3Settings.safeParse(JSON.parse(text))
     } catch {
       return undefined
     }
   })()
 
-  if (!text) {
-    return []
+  if (!settings?.success) {
+    return undefined
   }
 
-  const settings = t3Settings.safeParse(JSON.parse(text))
-
-  if (!settings.success) {
-    return []
-  }
-
-  return Object.entries(settings.data.providerInstances).flatMap(([id, instance]): ProviderAccount[] => {
+  const accounts = Object.entries(settings.data.providerInstances).flatMap(([id, instance]): ProviderAccount[] => {
     const provider = t3Drivers[instance.driver]
 
     // A managed instance signs in with T3 Code's own ChatGPT client; its tokens never reach a home the Codex CLI reads.
@@ -70,9 +77,12 @@ function readT3Accounts() {
       return []
     }
 
+    const variable = drivers[provider].home.variable
+    const env = Object.fromEntries(instance.environment.flatMap((entry) => (entry.name.trim() && entry.value !== undefined && !entry.sensitive ? [[entry.name.trim(), entry.value]] : [])))
     // A shadow home holds the instance's own auth.json and links the rest to its shared home.
-    const home = t3Path(instance.config.shadowHomePath) ?? t3Path(instance.config.homePath)
+    const home = t3Path(env[variable]) ?? t3Path(instance.config.shadowHomePath) ?? t3Path(instance.config.homePath)
     const binary = t3Path(instance.config.binaryPath)
+    delete env[variable]
 
     return [{
       id: t3DefaultIds[id] ?? id,
@@ -80,40 +90,24 @@ function readT3Accounts() {
       name: instance.displayName?.trim() || drivers[provider].name,
       ...(home ? { home: resolve(home) } : {}),
       ...(binary ? { binary } : {}),
+      ...(Object.keys(env).length ? { env } : {}),
       enabled: instance.enabled,
     }]
   })
-}
+  const providers = Object.keys(drivers)
 
-function effectiveHome(account: Pick<ProviderAccount, "provider" | "home">) {
-  return account.home ?? join(homedir(), drivers[account.provider].home.folder)
-}
-
-/** Adds the incoming accounts and updates the ones that share an id or a home with them. */
-function merged(current: ProviderAccount[], incoming: ProviderAccount[]) {
-  return incoming.reduce((accounts, account) => {
-    const same = accounts.findIndex((known) => known.id === account.id || (known.provider === account.provider && effectiveHome(known) === effectiveHome(account)))
-
-    if (same === -1) {
-      return [...accounts, account]
-    }
-
-    return accounts.with(same, { ...account, id: accounts[same]?.id ?? account.id })
-  }, current)
+  // T3 Code's order: Codex before Claude, each provider's default account first, the others by name.
+  return accounts.toSorted((a, b) => providers.indexOf(a.provider) - providers.indexOf(b.provider) || Number(b.id === b.provider) - Number(a.id === a.provider) || a.name.localeCompare(b.name))
 }
 
 /**
- * The provider accounts Firmino can answer with, as T3 Code's provider instances: each one is a provider CLI pointed at its own home.
- * It owns the saved list, the launch of each account's CLI, its status and its sign-in.
+ * The provider accounts Firmino can answer with: T3 Code's provider instances, run the way T3 Code runs them, each a provider CLI pointed at its own home.
+ * T3 Code owns the list; Firmino owns the launch of each account's CLI, its status and its sign-in.
  */
 export class ProviderAccounts {
   private path?: Promise<void>
   private readonly logins = new Map<string, ProviderLogin>()
-  private readonly managedRoot: string
-
-  constructor(private readonly database: FirminoDatabase, private readonly observability: Observability, dataDirectory: string, private readonly openPage: (url: string) => void) {
-    this.managedRoot = join(dataDirectory, "providers")
-  }
+  constructor(private readonly database: FirminoDatabase, private readonly observability: Observability, private readonly openPage: (url: string) => void) {}
 
   /** Adopts the login shell's PATH once, so the CLIs resolve as they do in a terminal. Call it before `launch`. */
   async ready() {
@@ -121,52 +115,21 @@ export class ProviderAccounts {
     await this.path
   }
 
+  /** T3 Code's accounts, read again on every call so a change there reaches Firmino at once; the last ones seen while T3 Code is unreadable. */
   list() {
+    const t3 = readT3Accounts()
+
+    if (t3) {
+      return this.save(t3)
+    }
+
     const stored = this.database.state.get("accounts")
 
     if (stored) {
       return parse(storedAccounts, JSON.parse(stored))
     }
 
-    return this.save(merged(defaultAccounts, readT3Accounts()))
-  }
-
-  /** A new account in a home folder Firmino creates, unless the user points it at an existing home. */
-  async add(input: NewProviderAccount) {
-    const id = `${input.provider}-${crypto.randomUUID().slice(0, 8)}`
-    const home = input.home ? resolve(t3Path(input.home) ?? input.home) : join(this.managedRoot, input.provider, id)
-    await mkdir(home, { recursive: true })
-    const account: ProviderAccount = { id, provider: input.provider, name: input.name, home, enabled: true }
-    this.save([...this.list(), account])
-
-    return account
-  }
-
-  update(input: Pick<ProviderAccount, "id" | "name" | "enabled">) {
-    const account = { ...this.get(input.id), name: input.name, enabled: input.enabled }
-    this.save(this.list().map((known) => (known.id === account.id ? account : known)))
-
-    return account
-  }
-
-  /** Forgets the account; a home Firmino created goes with it, a home the user pointed at stays. */
-  async remove(id: string) {
-    const account = this.get(id)
-
-    if (defaultIds.has(id)) {
-      throw new ORPCError("BAD_REQUEST", { message: "A conta padrão não pode ser removida. Desative-a." })
-    }
-
-    this.logins.get(id)?.cancel()
-    this.save(this.list().filter((known) => known.id !== id))
-
-    if (account.home?.startsWith(this.managedRoot + sep)) {
-      await rm(account.home, { recursive: true, force: true })
-    }
-  }
-
-  importT3() {
-    return this.save(merged(this.list(), readT3Accounts()))
+    return defaultAccounts
   }
 
   /** How to start the account's CLI; throws when the account is off or its CLI is missing. */
@@ -175,7 +138,7 @@ export class ProviderAccounts {
     const executable = this.executable(account)
 
     if (!account.enabled) {
-      throw new ORPCError("PRECONDITION_FAILED", { message: `A conta ${account.name} está desativada` })
+      throw new ORPCError("PRECONDITION_FAILED", { message: `A conta ${account.name} está desativada no T3 Code` })
     }
 
     if (!executable) {
@@ -236,7 +199,11 @@ export class ProviderAccounts {
   }
 
   private save(accounts: ProviderAccount[]) {
-    this.database.state.set("accounts", JSON.stringify(accounts))
+    const saved = JSON.stringify(accounts)
+
+    if (this.database.state.get("accounts") !== saved) {
+      this.database.state.set("accounts", saved)
+    }
 
     return accounts
   }
@@ -245,12 +212,9 @@ export class ProviderAccounts {
     return Bun.which(account.binary ?? drivers[account.provider].binary, { PATH: process.env.PATH ?? "" }) ?? undefined
   }
 
+  /** The same variables T3 Code sets on the account's CLI. */
   private env(account: ProviderAccount): ProviderLaunch["env"] {
-    if (!account.home) {
-      return {}
-    }
-
-    return { [drivers[account.provider].home.variable]: account.home }
+    return { ...account.env, ...(account.home ? { [drivers[account.provider].home.variable]: account.home } : {}) }
   }
 
   private async accountStatus(account: ProviderAccount): Promise<ProviderStatus> {

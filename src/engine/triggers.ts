@@ -40,7 +40,7 @@ const sources = {
     name: "Gmail",
     targets: "senders",
     count: (count: number) => count === 1 ? "Chegou 1 e-mail novo" : `Chegaram ${count} e-mails novos`,
-    origin: (sender: TriggerTarget) => `de um remetente que corresponde a ${sender.id}. O remetente, o assunto, o threadId e o texto de cada e-mail estão no bloco abaixo:`,
+    origin: (sender: TriggerTarget) => `de um remetente que corresponde a ${sender.id}. A conta do Google que recebeu, o remetente, o assunto, o threadId e o texto de cada e-mail estão no bloco abaixo:`,
     header: (sender: TriggerTarget) => `remetente esperado: ${sender.name}`,
     matches: (sender: TriggerTarget, address: string) => {
       const expected = sender.id.toLowerCase()
@@ -92,7 +92,7 @@ const saveInput = {
   id: z.string().optional().describe("Id of the Gatilho to change. Omit to create one."),
   name: z.string().trim().min(1).optional().describe("Short name. Required to create; omit to keep the current one."),
   instruction: z.string().trim().min(1).optional().describe("What you must do when it fires, as an instruction to yourself in the user's words, e.g. \"Me avise e resuma o que a Maria disse.\". Required to create; omit to keep the current one."),
-  source: triggerSource.optional().describe("Where it listens: whatsapp (the default) for new WhatsApp messages, email for new e-mail in the Gmail inbox."),
+  source: triggerSource.optional().describe("Where it listens: whatsapp (the default) for new WhatsApp messages, email for new e-mail in the inbox of any connected Gmail account."),
   targets: targets.optional().describe("Only the ones the user named. For whatsapp, the chats, each with its chatId as id and its name from whatsapp_chats. For email, the senders, each with the sender's e-mail address as id (find it with gmail_search when the user gives only a name) or \"@domain\" for every sender of that domain, and a name for who it is. Required to create and when changing source; when changing, the list replaces the current one."),
   canSend: z.boolean().optional().describe("true only when the user's own instruction asks you to send WhatsApp or Discord messages or e-mails when it fires, e.g. to reply. A new Gatilho may not send."),
   enabled: z.boolean().optional().describe("false pauses the Gatilho, true resumes it. A new Gatilho starts active."),

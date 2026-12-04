@@ -29,18 +29,19 @@ function ImageNotice({ alt, message }: { alt: string; message: string }) {
   )
 }
 
-/** An image in a reply or in a step of the work: one on this computer loads through the Engine, one on the web loads directly. */
-export function ChatImage({ src, alt = "" }: { src: string; alt?: string }) {
+const defaultImageClassName = "max-h-72 max-w-full rounded-md border object-contain"
+
+export function ChatImage({ src, alt = "", className = defaultImageClassName }: { src: string; alt?: string; className?: string }) {
   const path = localPath(src)
 
   if (path) {
-    return <LocalImage path={path} alt={alt} />
+    return <LocalImage path={path} alt={alt} className={className} />
   }
 
-  return <ShownImage url={src} alt={alt} />
+  return <ShownImage url={src} alt={alt} className={className} />
 }
 
-function LocalImage({ path, alt }: { path: string; alt: string }) {
+function LocalImage({ path, alt, className }: { path: string; alt: string; className: string }) {
   const client = use(ChatImageClient)
   const image = useQuery({
     queryKey: ["conversation", "image", path],
@@ -64,11 +65,11 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
     return <span className="block h-32 w-48 max-w-full animate-pulse rounded-md bg-muted" role="img" aria-label={alt} />
   }
 
-  return <ShownImage url={image.data} alt={alt} />
+  return <ShownImage url={image.data} alt={alt} className={className} />
 }
 
 /** A click opens the image over the window, as T3 Code's expanded image. */
-function ShownImage({ url, alt }: { url: string; alt: string }) {
+function ShownImage({ url, alt, className }: { url: string; alt: string; className: string }) {
   const [broken, setBroken] = useState(false)
   const [expanded, setExpanded] = useState(false)
 
@@ -79,7 +80,7 @@ function ShownImage({ url, alt }: { url: string; alt: string }) {
   return (
     <>
       <button type="button" className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={alt ? `Ampliar ${alt}` : "Ampliar imagem"} onClick={() => setExpanded(true)}>
-        <img className="max-h-72 max-w-full rounded-md border object-contain" src={url} alt={alt} loading="lazy" onError={() => setBroken(true)} />
+        <img className={className} src={url} alt={alt} loading="lazy" onError={() => setBroken(true)} />
       </button>
       {expanded && createPortal(<ExpandedImage url={url} alt={alt} onClose={() => setExpanded(false)} />, document.body)}
     </>

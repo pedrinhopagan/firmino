@@ -4,6 +4,8 @@ import type { EngineConnection } from "./engine-ipc"
 /** What the preload exposes to the Renderer as `window.desktop`. */
 export interface Desktop {
   getEngineConnection: () => Promise<EngineConnection>
+  /** Hides the main window, as Alt+F does; the app keeps running. */
+  hideWindow: () => Promise<void>
   getBrowserState: () => Promise<BrowserState | null>
   /** Calls the listener on every change of the agent's page; the returned function stops it. */
   onBrowserState: (listener: (state: BrowserState | null) => void) => () => void

@@ -14,7 +14,7 @@ const systemDark = window.matchMedia("(prefers-color-scheme: dark)")
 function readTheme(): ThemeId {
   const saved = localStorage.getItem(themeStorageKey)
 
-  return themes.find((theme) => theme.id === saved)?.id ?? "default"
+  return themes.find((theme) => theme.id === saved)?.id ?? "torra"
 }
 
 function readMode(): ThemeMode {

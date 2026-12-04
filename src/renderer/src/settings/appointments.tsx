@@ -3,7 +3,7 @@ import type { Appointment } from "@src/shared/appointment"
 import { CompleteButton, isLate, scheduledText, useNow, whenText } from "../appointments/appointment-card"
 import { appointmentStore } from "../appointments/appointment-events"
 import type { EngineClient } from "../engine-client"
-import { SettingsSection, settingsGroupClassName, settingsNoteClassName } from "../ui/settings-section"
+import { SettingsSection, settingsEmptyClassName, settingsGroupClassName, settingsNoteClassName } from "../ui/settings-section"
 import { useMenuNavigation } from "./menu-navigation"
 
 export function Appointments({ client }: { client: EngineClient }) {
@@ -13,12 +13,15 @@ export function Appointments({ client }: { client: EngineClient }) {
 
   return (
     <>
-      <SettingsSection title="Pendentes" description="O que você precisa fazer. O card aparece acima da conversa e fica até você concluir. Para marcar um compromisso, peça na conversa.">
-        <div className={settingsGroupClassName}>
-          {!appointments && <p className={settingsNoteClassName}>Carregando os compromissos…</p>}
-          {pending?.length === 0 && <p className={settingsNoteClassName}>Nada pendente. Peça na conversa, como “dia 17 às 9h tenho reunião com a Ana”.</p>}
-          {pending?.map((appointment) => <AppointmentRow key={appointment.id} client={client} appointment={appointment} />)}
-        </div>
+      <SettingsSection title="Pendentes" description="Cada um fica num card acima da conversa até você concluir. Para marcar um, peça na conversa.">
+        {pending?.length === 0
+          ? <p className={settingsEmptyClassName}>Nada pendente.<br />Peça algo como “dia 17 às 9h tenho reunião com a Ana”.</p>
+          : (
+              <div className={settingsGroupClassName}>
+                {!appointments && <p className={settingsNoteClassName}>Carregando os compromissos…</p>}
+                {pending?.map((appointment) => <AppointmentRow key={appointment.id} client={client} appointment={appointment} />)}
+              </div>
+            )}
       </SettingsSection>
       {!!done?.length && (
         <SettingsSection title="Concluídos">

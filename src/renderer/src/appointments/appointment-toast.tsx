@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react"
 import firminoMark from "@resources/icon.svg"
 import type { Appointment } from "@src/shared/appointment"
 import type { EngineClient } from "../engine-client"
+import { fitNotice } from "../ui/fit-notice"
 import { IconButton } from "../ui/icon-button"
 import { AppointmentCard, CompleteButton, useNow } from "./appointment-card"
 import { appointmentStore } from "./appointment-events"
@@ -64,23 +65,12 @@ export function AppointmentToast({ client }: { client: EngineClient }) {
     }
   }, [shown?.length])
 
-  function fit(panel: HTMLDivElement | null) {
-    if (!panel) {
-      return
-    }
-
-    const observer = new ResizeObserver(() => void window.desktop.resizeToast(Math.ceil(panel.getBoundingClientRect().height)))
-    observer.observe(panel)
-
-    return () => observer.disconnect()
-  }
-
   if (!shown?.length) {
     return null
   }
 
   return (
-    <div ref={fit} className="p-3">
+    <div ref={fitNotice} className="p-3">
       <section className="flex flex-col gap-2 rounded-xl border bg-popover p-2 text-foreground shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)]" aria-label="Compromissos">
         <p className="m-0 flex items-center gap-1.5 px-1 pt-0.5 text-2xs text-muted-foreground">
           <img className="size-3.5" src={firminoMark} alt="" />

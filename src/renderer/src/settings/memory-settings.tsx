@@ -39,7 +39,7 @@ export function MemorySettings({ client }: { client: EngineClient }) {
 
   return (
     <>
-      <SettingsSection title="O que o Firmino lembra" description="O Firmino anota o que aprende sobre você e relê essas anotações a cada conversa. Para ele esquecer algo, peça na conversa ou apague aqui.">
+      <SettingsSection title="O que o Firmino lembra" description="O Firmino relê estas anotações a cada conversa. Para ele esquecer algo, peça na conversa ou apague aqui.">
         <div className={settingsGroupClassName}>
           <SettingsRow title={countLabel(data?.length)} description={<span role="status">{cleared ? "Memória limpa. O histórico da conversa continua." : "Limpar não apaga o histórico da conversa."}</span>}>
             <Button variant="danger" disabled={!data?.length || clearing} onClick={() => confirm.current?.showModal()}>Limpar memória</Button>

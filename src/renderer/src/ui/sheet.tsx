@@ -1,8 +1,8 @@
 import type { MouseEvent, ReactNode, Ref } from "react"
 
 const panelClassNames = {
-  /** A screen that slides in from the right over the chat column: the whole window, or only the chat beside the agent's page. */
-  right: "ml-auto h-full w-full max-w-100 translate-x-full overflow-clip bg-background group-open:translate-x-0 starting:group-open:translate-x-full",
+  /** A screen that slides in from the left over the chat column: the whole window, or only the chat beside the agent's page. */
+  left: "ml-auto h-full w-full max-w-100 -translate-x-full overflow-clip bg-background group-open:translate-x-0 starting:group-open:-translate-x-full",
   /** A card just above the bottom edge. */
   bottom: "mx-3 mt-auto mb-3 translate-y-3 rounded-xl border bg-popover opacity-0 shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)] group-open:translate-y-0 group-open:opacity-100 starting:group-open:translate-y-3 starting:group-open:opacity-0",
 }

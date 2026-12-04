@@ -12,4 +12,5 @@ export const chatQueries = {
   providers: (client: EngineClient) => queryOptions({ queryKey: ["providers", "status"], queryFn: () => client.providers.status(), staleTime: Number.POSITIVE_INFINITY }),
   active: (client: EngineClient) => queryOptions({ queryKey: ["providers", "active"], queryFn: () => client.providers.active() }),
   favorites: (client: EngineClient) => queryOptions({ queryKey: ["providers", "favorites"], queryFn: () => client.providers.favorites() }),
+  skills: (client: EngineClient) => queryOptions({ queryKey: ["skills", "list"], queryFn: () => client.skills.list(), staleTime: 5_000 }),
 }

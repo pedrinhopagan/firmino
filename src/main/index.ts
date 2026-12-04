@@ -6,9 +6,10 @@ import { RPCLink } from "@orpc/client/fetch"
 import type { ContractRouterClient } from "@orpc/contract"
 import { resolveAppProfile } from "@src/shared/app-profile"
 import type { engineContract } from "@src/shared/engine-contract"
-import { AppointmentToast } from "./appointment-toast"
+import { NoticeWindows } from "./notice-windows"
 import { Browser } from "./browser/browser"
 import { EngineProcess } from "./engine-process"
+import { OutsideClicks } from "./outside-clicks"
 import { compactSize, WindowPlacement, wideSize } from "./window-placement"
 
 const appProfile = resolveAppProfile(app.isPackaged)
@@ -40,16 +41,20 @@ let mainWindow: BrowserWindow | undefined
 let tray: Tray | undefined
 const notifications = new Set<Notification>()
 const placement = new WindowPlacement()
-const toastTitle = `${appProfile.name}: compromisso`
-const placing = app.whenReady().then(() => placement.start({ resourceClass: appProfile.desktopName, toastCaption: toastTitle, directory: app.getPath("userData") })).catch((error: unknown) => {
+const noticeCaptions = { toastCaption: `${appProfile.name}: compromisso`, refineCaption: `${appProfile.name}: refino` }
+const placing = app.whenReady().then(() => placement.start({ resourceClass: appProfile.desktopName, ...noticeCaptions, directory: app.getPath("userData") })).catch((error: unknown) => {
   console.warn("KWin placement not loaded; the compositor places the window.", error instanceof Error ? error.message : error)
+})
+const outsideClicks = new OutsideClicks()
+void app.whenReady().then(() => outsideClicks.start({ resourceClass: appProfile.desktopName, ...noticeCaptions })).catch((error: unknown) => {
+  console.warn("KWin outside-clicks effect not loaded; only Alt+F and the close button hide the window.", error instanceof Error ? error.message : error)
 })
 let creating: Promise<void> | undefined
 let shownAt = 0
-let hiddenAt = 0
 const activationGraceMs = 500
 
-function showWindow(window: BrowserWindow) {
+async function showWindow(window: BrowserWindow) {
+  await Promise.all([placement.ensureLoaded(), outsideClicks.ensureLoaded()])
   // Wayland ignores restore() and focus() on a minimized or covered window; unmapping and mapping it again brings it to the front.
   window.hide()
   window.show()
@@ -65,11 +70,6 @@ function toggleWindow() {
     return
   }
 
-  // A tray click that took the focus already hid the window; it meant to close it, not to open it again.
-  if (Date.now() - hiddenAt < activationGraceMs) {
-    return
-  }
-
   reopenWindow()
 }
 
@@ -79,7 +79,7 @@ async function openWindow() {
   }
 
   if (mainWindow) {
-    showWindow(mainWindow)
+    await showWindow(mainWindow)
 
     return
   }
@@ -115,19 +115,17 @@ async function createWindow() {
   })
   mainWindow = window
   browser.attach(window)
-  window.once("ready-to-show", () => showWindow(window))
-  // A click outside hides the window, as Alt+K does. Bringing it to the front blurs it too, and so does an alert opening, so a blur right after either is skipped.
-  window.on("blur", () => {
-    if (Date.now() - shownAt < activationGraceMs || toast.openedWithin(activationGraceMs)) {
-      return
-    }
-
-    window.hide()
-    hiddenAt = Date.now()
+  window.once("ready-to-show", () => {
+    showWindow(window).catch((error: unknown) => {
+      console.error(error)
+    })
   })
   window.once("closed", () => {
     mainWindow = undefined
   })
+  // A click outside only moves the focus away; the second makes the KWin effect minimize the window. Wayland never tells the client it was minimized,
+  // so there the window stays minimized until showWindow maps it again; on X11 the event comes and the window hides, as Alt+F does.
+  window.on("minimize", () => window.hide())
   window.on("page-title-updated", (event) => event.preventDefault())
   // A link in a reply asks for a new window; it opens in the system browser, never inside the app.
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -180,14 +178,24 @@ process.on("SIGUSR2", () => {
     toggleWindow()
   }
 })
+process.on("SIGURG", () => {
+  if (!app.isReady()) {
+    return
+  }
+
+  engineClient().refine.start().then(() => notices.open("refine")).catch((error: unknown) => {
+    console.error(error)
+  })
+})
 
 const icon = join(app.getAppPath(), "resources", appProfile.icon)
-const toast = new AppointmentToast({
-  title: toastTitle,
+const notices = new NoticeWindows({
+  titles: { toast: noticeCaptions.toastCaption, refine: noticeCaptions.refineCaption },
   icon,
   placement,
   async load(window, hash) {
     await placing
+    await placement.ensureLoaded()
     await loadRenderer(window, hash)
   },
   onOpenAppointment(id) {
@@ -225,7 +233,7 @@ const engine = new EngineProcess({
     browser.cancel(id)
   },
   onTurnNotice: notify,
-  onAppointmentAlert: () => toast.open(),
+  onAppointmentAlert: () => notices.open("toast"),
   onUnexpectedExit(error) {
     console.error(error)
     app.exit(1)
@@ -245,6 +253,7 @@ function engineClient() {
 void app.whenReady().then(async () => {
   const starting = engine.start(randomBytes(32).toString("hex"))
 
+  ipcMain.handle("window:hide", () => mainWindow?.hide())
   ipcMain.handle("engine:get-connection", () => starting.then(() => engine.connection))
 
   // Both are awaited together so a window that fails to load stops the app even before the Engine is ready.
@@ -275,7 +284,7 @@ app.on("before-quit", (event) => {
   event.preventDefault()
   tray?.destroy()
   browser.close()
-  void placement.stop().catch((error: unknown) => console.warn("KWin placement not unloaded.", error)).then(() => engine.event({ name: "main.stopped", attributes: { process: "main", status: "stopping" } })).then(() => engine.stop()).then(() => {
+  void Promise.all([placement.stop(), outsideClicks.stop()]).catch((error: unknown) => console.warn("KWin scripts not unloaded.", error)).then(() => engine.event({ name: "main.stopped", attributes: { process: "main", status: "stopping" } })).then(() => engine.stop()).then(() => {
     engineStopped = true
     app.quit()
   })

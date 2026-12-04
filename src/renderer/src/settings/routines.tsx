@@ -5,7 +5,7 @@ import type { Frequency, Routine, Weekday } from "@src/shared/routine"
 import type { EngineClient } from "../engine-client"
 import { ConfirmDialog } from "../ui/confirm-dialog"
 import { IconButton } from "../ui/icon-button"
-import { SettingsSection, settingsErrorClassName, settingsGroupClassName, settingsNoteClassName } from "../ui/settings-section"
+import { SettingsSection, settingsEmptyClassName, settingsErrorClassName, settingsGroupClassName, settingsNoteClassName } from "../ui/settings-section"
 import { Switch } from "../ui/switch"
 
 /** Every Rotina, repeating and one-time: the agent changes them in the conversation, so each page reads them again when it opens. */
@@ -73,13 +73,16 @@ export function Routines({ client }: { client: EngineClient }) {
   const repeating = data?.filter((routine) => routine.frequency.form !== "once")
 
   return (
-    <SettingsSection title="Suas rotinas" description="Tarefas que o Firmino repete sozinho. Para criar ou mudar uma rotina, peça na conversa.">
-      <div className={settingsGroupClassName}>
-        {!data && !error && <p className={settingsNoteClassName}>Carregando as rotinas…</p>}
-        {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
-        {repeating?.length === 0 && <p className={settingsNoteClassName}>Nenhuma rotina. Peça na conversa, como “todo dia às 9h, me lembre de beber água”.</p>}
-        {repeating?.map((routine) => <RoutineRow key={routine.id} client={client} routine={routine} />)}
-      </div>
+    <SettingsSection title="Suas rotinas" description="Tarefas que o Firmino repete sozinho. Para criar ou mudar uma, peça na conversa.">
+      {repeating?.length === 0
+        ? <p className={settingsEmptyClassName}>Nenhuma rotina ainda.<br />Peça algo como “todo dia às 9h, me lembre de beber água”.</p>
+        : (
+            <div className={settingsGroupClassName}>
+              {!data && !error && <p className={settingsNoteClassName}>Carregando as rotinas…</p>}
+              {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
+              {repeating?.map((routine) => <RoutineRow key={routine.id} client={client} routine={routine} />)}
+            </div>
+          )}
     </SettingsSection>
   )
 }
@@ -93,12 +96,15 @@ export function Schedules({ client }: { client: EngineClient }) {
   return (
     <>
       <SettingsSection title="Próximos" description="Tarefas que o Firmino faz uma vez, no horário marcado. Para marcar uma, peça na conversa.">
-        <div className={settingsGroupClassName}>
-          {!data && !error && <p className={settingsNoteClassName}>Carregando os agendamentos…</p>}
-          {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
-          {data && upcoming.length === 0 && <p className={settingsNoteClassName}>Nada marcado. Peça na conversa, como “daqui a 2 horas, me lembre de ligar para o João”.</p>}
-          {upcoming.map(({ routine }) => <RoutineRow key={routine.id} client={client} routine={routine} />)}
-        </div>
+        {data && upcoming.length === 0
+          ? <p className={settingsEmptyClassName}>Nada marcado.<br />Peça algo como “daqui a 2 horas, me lembre de ligar para o João”.</p>
+          : (
+              <div className={settingsGroupClassName}>
+                {!data && !error && <p className={settingsNoteClassName}>Carregando os agendamentos…</p>}
+                {error && <p className={settingsErrorClassName} role="alert">{error.message}</p>}
+                {upcoming.map(({ routine }) => <RoutineRow key={routine.id} client={client} routine={routine} />)}
+              </div>
+            )}
       </SettingsSection>
       {past.length > 0 && (
         <SettingsSection title="Anteriores">

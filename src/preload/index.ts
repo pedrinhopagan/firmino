@@ -4,6 +4,7 @@ import type { Desktop } from "@src/shared/desktop"
 
 const desktop: Desktop = {
   getEngineConnection: () => ipcRenderer.invoke("engine:get-connection"),
+  hideWindow: () => ipcRenderer.invoke("window:hide"),
   getBrowserState: () => ipcRenderer.invoke("browser:state"),
   onBrowserState(listener) {
     const forward = (_event: IpcRendererEvent, state: BrowserState | null) => listener(state)
